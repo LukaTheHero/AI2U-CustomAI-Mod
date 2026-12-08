@@ -1,73 +1,213 @@
 <!doctype html>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <style>
-  *{margin:0;padding:0;box-sizing:border-box}
-  html,body{width:1300px;height:372px;overflow:hidden}
-  body{
-    position:relative;
-    background:
-      radial-gradient(680px 380px at 82% 12%, rgba(226,164,214,.30), transparent 68%),
-      radial-gradient(560px 340px at 14% 88%, rgba(150,208,226,.22), transparent 70%),
-      radial-gradient(900px 500px at 50% 120%, rgba(190,150,224,.26), transparent 72%),
-      linear-gradient(165deg,#241b41 0%,#2c2050 42%,#382a63 78%,#2a1f4a 100%);
-    font-family:Georgia,'Book Antiqua',serif;
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1300px;
+    height: 372px;
+    overflow: hidden;
+    background: #130c26;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    color: #ffffff;
   }
-  #stars{position:absolute;inset:0}
-  .s{position:absolute;background:#fff;border-radius:50%}
-  /* soft moon */
-  .moon{position:absolute;right:112px;top:76px;width:96px;height:96px;border-radius:50%;
-    background:radial-gradient(circle at 42% 38%,#fffdf8 0%,#fdf2f9 46%,#f4dcef 74%,#e8c8e4 100%);
-    box-shadow:0 0 34px 6px rgba(255,235,250,.55),0 0 110px 42px rgba(240,198,236,.20)}
-  .halo{position:absolute;right:52px;top:16px;width:216px;height:216px;border-radius:50%;
-    background:radial-gradient(circle,rgba(255,226,248,.20),rgba(255,226,248,.07) 45%,transparent 68%)}
-  .wrap{position:relative;height:100%;display:flex;flex-direction:column;justify-content:center;
-    padding:0 74px}
-  .kicker{font-family:'Segoe UI',sans-serif;font-size:15px;letter-spacing:.34em;text-transform:uppercase;
-    color:#c9b6e8;margin-bottom:14px;text-shadow:0 2px 10px rgba(0,0,0,.5)}
-  h1{font-size:74px;line-height:1.02;color:#fff;letter-spacing:-.5px;
-    text-shadow:0 3px 26px rgba(232,165,200,.55),0 2px 4px rgba(0,0,0,.55)}
-  h1 .pink{color:#f2b8da}
-  .sub{margin-top:16px;font-size:25px;font-style:italic;color:#e6d9f7;
-    text-shadow:0 2px 10px rgba(0,0,0,.55)}
-  .pills{margin-top:24px;display:flex;gap:11px}
-  .p{font-family:'Segoe UI',sans-serif;font-size:14.5px;font-weight:600;color:#f6ecff;
-    padding:8px 16px;border-radius:999px;background:rgba(255,255,255,.11);
-    border:1px solid rgba(242,184,218,.42);backdrop-filter:blur(2px);
-    text-shadow:0 1px 4px rgba(0,0,0,.5)}
-  .ver{position:absolute;right:74px;bottom:26px;text-align:right;font-family:'Segoe UI',sans-serif}
-  .ver b{display:block;font-size:17px;color:#f2b8da;letter-spacing:.06em}
-  .ver span{font-size:13px;color:#b9a6d8}
-  .glow{position:absolute;left:0;right:0;bottom:0;height:3px;
-    background:linear-gradient(90deg,transparent,#f2b8da,#a9d4e8,transparent);opacity:.85}
+  .canvas {
+    position: relative;
+    width: 1300px;
+    height: 372px;
+    background:
+      linear-gradient(90deg, rgba(13, 8, 28, 0.88) 0%, rgba(16, 10, 34, 0.72) 56%, rgba(16, 10, 34, 0.16) 82%, rgba(13, 8, 28, 0.25) 100%),
+      linear-gradient(180deg, rgba(14, 9, 30, 0.30) 0%, transparent 45%, rgba(12, 7, 24, 0.65) 100%),
+      url('assets/backdrop_header_v6.png') right 45% / 1300px auto no-repeat;
+  }
+  #stars { position: absolute; inset: 0; pointer-events: none; }
+  .s { position: absolute; background: #fff; border-radius: 50%; }
+
+  .content {
+    position: relative;
+    z-index: 2;
+    height: 100%;
+    padding: 36px 64px 38px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .top-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .kicker-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(232, 165, 200, 0.32);
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.20em;
+    text-transform: uppercase;
+    color: #e6d7fa;
+    backdrop-filter: blur(8px);
+  }
+  .dot-live {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #8ee6a8;
+    box-shadow: 0 0 8px #8ee6a8;
+  }
+  .ver-pill {
+    padding: 6px 13px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, rgba(242, 184, 218, 0.26), rgba(143, 211, 244, 0.20));
+    border: 1px solid rgba(242, 184, 218, 0.60);
+    font-size: 12.5px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    color: #ffdcf0;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+  }
+
+  .title-block {
+    margin-top: 2px;
+  }
+  h1 {
+    font-family: Georgia, 'Book Antiqua', serif;
+    font-size: 68px;
+    font-weight: 700;
+    line-height: 1.03;
+    letter-spacing: -0.015em;
+    color: #ffffff;
+    text-shadow: 0 4px 28px rgba(15, 8, 30, 0.9), 0 0 36px rgba(242, 184, 218, 0.30);
+  }
+  h1 .accent {
+    background: linear-gradient(95deg, #ffd1ec 0%, #f2a7d4 45%, #a9dcf4 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 3px 18px rgba(242, 184, 218, 0.40));
+  }
+  .sub {
+    margin-top: 10px;
+    font-family: Georgia, 'Book Antiqua', serif;
+    font-size: 22px;
+    font-style: italic;
+    color: #e7dbf8;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85);
+  }
+
+  .bottom-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+  }
+  .pills {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 15px;
+    border-radius: 12px;
+    background: rgba(24, 16, 48, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 4px 16px rgba(0, 0, 0, 0.35);
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #f4ebff;
+    backdrop-filter: blur(10px);
+  }
+  .pill .hi { color: #f6b8dd; }
+  .pill .cy { color: #9fdbf6; }
+  .pill .gr { color: #98ebb1; }
+
+  .meta-badge {
+    text-align: right;
+    padding: 10px 16px;
+    border-radius: 14px;
+    background: rgba(14, 9, 28, 0.76);
+    border: 1px solid rgba(242, 184, 218, 0.34);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  }
+  .meta-badge strong {
+    display: block;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #f5bfe0;
+  }
+  .meta-badge span {
+    display: block;
+    margin-top: 2px;
+    font-size: 12.5px;
+    color: #c9bce4;
+  }
+
+  .bottom-glow {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    z-index: 5;
+    background: linear-gradient(90deg, transparent 0%, #f2b8da 28%, #9fd8f0 72%, transparent 100%);
+    box-shadow: 0 0 14px rgba(242, 184, 218, 0.65);
+  }
 </style>
-<div id="stars"></div>
-<div class="halo"></div>
-<div class="moon"></div>
-<div class="wrap">
-  <div class="kicker">BepInEx plugin &nbsp;·&nbsp; AI2U — With you til the end</div>
-  <h1>Custom <span class="pink">AI Endpoint</span></h1>
-  <div class="sub">Your own AI. Your own model. Your own voice.</div>
-  <div class="pills">
-    <div class="p">Any OpenAI-compatible endpoint</div>
-    <div class="p">500,000-token memory</div>
-    <div class="p">Actions that actually work</div>
-    <div class="p">Grok &amp; ElevenLabs voice</div>
+</head>
+<body>
+<div class="canvas">
+  <div id="stars"></div>
+  <div class="content">
+    <div class="top-row">
+      <div class="kicker-pill"><span class="dot-live"></span>BepInEx Plugin &middot; AI2U: With You 'Til The End</div>
+      <div class="ver-pill">V6.0.0 MAJOR RELEASE</div>
+    </div>
+
+    <div class="title-block">
+      <h1>Custom <span class="accent">AI Endpoint</span></h1>
+      <div class="sub">Your own AI. Your own model. Your own voice &mdash; cloud or local LAN.</div>
+    </div>
+
+    <div class="bottom-row">
+      <div class="pills">
+        <div class="pill"><span class="gr">&#9679;</span> Game v1.0.3 &middot; Steam &amp; itch</div>
+        <div class="pill"><span class="cy">&#9670;</span> Cloud + LAN HTTP LLMs</div>
+        <div class="pill"><span class="hi">&#9733;</span> 500k Memory &amp; Prompt Tiers</div>
+        <div class="pill"><span class="cy">&#9835;</span> Universal Per-Char Voices</div>
+      </div>
+
+      <div class="meta-badge">
+        <strong>V6.0.0 &middot; GAME v1.0.3</strong>
+        <span>Unity 2022.3.62 &middot; 1-Click Installer</span>
+      </div>
+    </div>
   </div>
+  <div class="bottom-glow"></div>
 </div>
-<div class="ver"><b>GAME v0.1.46</b><span>Unity 2022.3.62 · Mono</span></div>
-<div class="glow"></div>
 <script>
-  let s=987654321;
-  const rnd=()=>{s=(s*1103515245+12345)&0x7fffffff;return s/0x7fffffff};
-  const box=document.getElementById('stars');
-  for(let i=0;i<190;i++){
-    const d=document.createElement('div');d.className='s';
-    const sz=rnd()*2.1+0.5, y=rnd();
-    d.style.width=d.style.height=sz.toFixed(2)+'px';
-    d.style.left=(rnd()*100).toFixed(2)+'%';
-    d.style.top=(y*88).toFixed(2)+'%';
-    d.style.opacity=(0.20+rnd()*0.75).toFixed(2);
-    if(sz>2.0)d.style.boxShadow='0 0 6px 1px rgba(255,255,255,.7)';
+  let s = 20261208;
+  const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  const box = document.getElementById('stars');
+  for (let i = 0; i < 85; i++) {
+    const d = document.createElement('div');
+    d.className = 's';
+    const sz = rnd() * 1.9 + 0.6;
+    d.style.width = d.style.height = sz.toFixed(2) + 'px';
+    d.style.left = (rnd() * 68).toFixed(2) + '%';
+    d.style.top = (rnd() * 90).toFixed(2) + '%';
+    d.style.opacity = (0.14 + rnd() * 0.45).toFixed(2);
     box.appendChild(d);
   }
 </script>
+</body>
+</html>

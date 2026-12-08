@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: #0f0a1e;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    color: #ffffff;
+  }
+  .canvas {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    background:
+      radial-gradient(1200px 700px at 50% 45%, rgba(18, 12, 36, 0.50), rgba(11, 7, 24, 0.84)),
+      url('assets/backdrop_gallery_v6.png') center / cover no-repeat;
+  }
+  .wrap {
+    position: relative;
+    z-index: 2;
+    height: 1080px;
+    padding: 58px 84px 54px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  /* Top bar */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand-lockup {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 20px;
+    border-radius: 999px;
+    background: rgba(20, 13, 42, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(12px);
+  }
+  .brand-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #f2b8da, #8fd3f4);
+    box-shadow: 0 0 12px rgba(242, 184, 218, 0.9);
+  }
+  .brand-lockup span {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: #e4d4f9;
+  }
+  .top-badges {
+    display: flex;
+    gap: 12px;
+  }
+  .badge {
+    padding: 10px 20px;
+    border-radius: 999px;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+    backdrop-filter: blur(12px);
+  }
+  .badge-v6 {
+    background: linear-gradient(135deg, rgba(242, 184, 218, 0.28), rgba(169, 130, 230, 0.25));
+    border: 1px solid rgba(242, 184, 218, 0.65);
+    color: #ffe2f3;
+    box-shadow: 0 0 24px rgba(242, 184, 218, 0.22);
+  }
+  .badge-game {
+    background: rgba(143, 211, 244, 0.14);
+    border: 1px solid rgba(143, 211, 244, 0.45);
+    color: #c8ecff;
+  }
+
+  /* Hero Title */
+  .hero {
+    margin-top: -4px;
+  }
+  h1 {
+    font-family: Georgia, 'Book Antiqua', serif;
+    font-size: 74px;
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -0.015em;
+    color: #ffffff;
+    text-shadow: 0 4px 28px rgba(0, 0, 0, 0.75);
+  }
+  h1 .accent {
+    background: linear-gradient(95deg, #ffd1ec 0%, #f2a7d4 48%, #a3daf7 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .hero-sub {
+    margin-top: 14px;
+    font-size: 25px;
+    color: #dcd0f2;
+    font-weight: 400;
+    letter-spacing: 0.01em;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
+  }
+
+  /* 2x2 Feature Grid */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 28px;
+  }
+  .card {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(155deg, rgba(30, 21, 58, 0.84) 0%, rgba(18, 12, 38, 0.90) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 22px;
+    padding: 32px 36px 32px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    backdrop-filter: blur(14px);
+  }
+  .card::before {
+    content: "";
+    position: absolute;
+    left: 28px;
+    right: 28px;
+    top: 0;
+    height: 2px;
+    border-radius: 2px;
+  }
+  .card.pink::before { background: linear-gradient(90deg, transparent, #f2b8da, transparent); }
+  .card.cyan::before { background: linear-gradient(90deg, transparent, #8fd3f4, transparent); }
+  .card.mint::before { background: linear-gradient(90deg, transparent, #8ee6a8, transparent); }
+  .card.lav::before  { background: linear-gradient(90deg, transparent, #c7a4ff, transparent); }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 14px;
+  }
+  .icon-box {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .pink .icon-box { background: rgba(242, 184, 218, 0.16); border: 1px solid rgba(242, 184, 218, 0.42); color: #f6b8dd; }
+  .cyan .icon-box { background: rgba(143, 211, 244, 0.16); border: 1px solid rgba(143, 211, 244, 0.42); color: #9fdbf6; }
+  .mint .icon-box { background: rgba(142, 230, 168, 0.16); border: 1px solid rgba(142, 230, 168, 0.42); color: #98ebb1; }
+  .lav .icon-box  { background: rgba(199, 164, 255, 0.16); border: 1px solid rgba(199, 164, 255, 0.42); color: #d3b8ff; }
+
+  .card h2 {
+    font-family: Georgia, 'Book Antiqua', serif;
+    font-size: 30px;
+    font-weight: 700;
+    color: #fff6fc;
+  }
+  .card p {
+    font-size: 19.5px;
+    line-height: 1.52;
+    color: #d6c8ed;
+  }
+  .card b { color: #ffffff; font-weight: 600; }
+  .chip-inline {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 6px;
+    font-family: Consolas, monospace;
+    font-size: 17.5px;
+    background: rgba(255, 255, 255, 0.10);
+    color: #ffe3f4;
+  }
+  .hi-mint { color: #98ebb1; font-weight: 700; }
+  .hi-cyan { color: #9fdbf6; font-weight: 700; }
+  .hi-pink { color: #f6b8dd; font-weight: 700; }
+
+  /* Bottom Bar */
+  .footer-grid {
+    display: grid;
+    grid-template-columns: 1.48fr 0.82fr;
+    gap: 28px;
+  }
+  .foot-card {
+    background: linear-gradient(135deg, rgba(242, 184, 218, 0.13), rgba(24, 16, 48, 0.88));
+    border: 1px solid rgba(242, 184, 218, 0.40);
+    border-radius: 20px;
+    padding: 24px 32px;
+    backdrop-filter: blur(14px);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.40);
+  }
+  .foot-card.right {
+    background: linear-gradient(135deg, rgba(143, 211, 244, 0.11), rgba(20, 14, 42, 0.88));
+    border: 1px solid rgba(143, 211, 244, 0.36);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .foot-label {
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.20em;
+    text-transform: uppercase;
+    margin-bottom: 10px;
+  }
+  .foot-card.left .foot-label { color: #f5bfe0; }
+  .foot-card.right .foot-label { color: #9fdbf6; }
+
+  .picks-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    font-size: 19px;
+    line-height: 1.5;
+    color: #efe4fb;
+  }
+  .pick-item strong { color: #ffffff; }
+  .pick-item code {
+    font-family: Consolas, monospace;
+    font-size: 18px;
+    padding: 2px 9px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffd8ee;
+  }
+  .budget-line {
+    margin-top: 8px;
+    font-size: 17.5px;
+    color: #cfc0e9;
+  }
+  .byok-main {
+    font-size: 20px;
+    font-weight: 600;
+    color: #f4ecff;
+    line-height: 1.45;
+  }
+  .byok-url {
+    margin-top: 8px;
+    font-family: Consolas, monospace;
+    font-size: 16.5px;
+    color: #9fdbf6;
+  }
+
+  .bottom-glow {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 4px;
+    z-index: 5;
+    background: linear-gradient(90deg, transparent 0%, #f2b8da 28%, #9fd8f0 72%, transparent 100%);
+  }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand-lockup">
+        <span class="brand-dot"></span>
+        <span>AI2U: With You 'Til The End &middot; Custom AI Endpoint</span>
+      </div>
+      <div class="top-badges">
+        <div class="badge badge-v6">VERSION 6.0.0</div>
+        <div class="badge badge-game">GAME v1.0.3 &middot; STEAM &amp; ITCH</div>
+      </div>
+    </div>
+
+    <div class="hero">
+      <h1>Bring <span class="accent">Any AI Model &amp; Voice</span> Into AI2U.</h1>
+      <div class="hero-sub">OpenAI-compatible cloud APIs, local LAN servers, universal per-character voices, and 500k-token memory.</div>
+    </div>
+
+    <div class="grid">
+      <div class="card pink">
+        <div class="card-head">
+          <div class="icon-box">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+          </div>
+          <h2>Any Cloud or Local LAN LLM</h2>
+        </div>
+        <p>Connect directly to <b>OpenRouter, Google, Anthropic, DeepSeek, Ollama, LM Studio</b>, or <b>llama.cpp</b>. Built-in <span class="chip-inline">HttpTransport</span> unlocks plain <span class="hi-cyan">http://</span> LAN &amp; private HTTPS endpoints without Unity network blocks.</p>
+      </div>
+
+      <div class="card cyan">
+        <div class="card-head">
+          <div class="icon-box">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.3 4.7-3.2 6l-.8 3H9l-.8-3C6.3 13.7 5 11.5 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/></svg>
+          </div>
+          <h2>500k Memory &amp; Prompt Profiles</h2>
+        </div>
+        <p>Expand stock memory up to <span class="hi-mint">500,000 tokens</span> so conversations stay intact. Switch between <b>Full</b>, <b>Balanced</b>, and <b>Compact</b> prompt tiers plus <b>Consolidated</b> system mode for 14B&ndash;32B local GPUs.</p>
+      </div>
+
+      <div class="card lav">
+        <div class="card-head">
+          <div class="icon-box">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          </div>
+          <h2>Universal Per-Char Voices</h2>
+        </div>
+        <p>Run <b>Local Overtone</b> (free offline), <b>Azure Cloud Original</b> (500k/mo free + live browser), or <b>ElevenLabs / Grok / Kokoro LAN</b>. Configure per-character Voice, Pitch, Speed, Preview &amp; <span class="hi-pink">Sync subtitles with voice</span>.</p>
+      </div>
+
+      <div class="card mint">
+        <div class="card-head">
+          <div class="icon-box">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1.02 1.44 1.09H21a2 2 0 1 1 0 4h-.09c-.65.07-1.18.49-1.44 1.09z"/></svg>
+          </div>
+          <h2>Built for 1.0.3 &amp; Live Controls</h2>
+        </div>
+        <p>Reads live 1.0.3 room state and action vocab dynamically so AI actions actually execute. Includes <span class="chip-inline">F9</span> full settings, <span class="chip-inline">Alt+M</span> Quick Start, <span class="chip-inline">[OOC]</span> notes, <b>Unstuck Active Character</b>, &amp; 1-click installer.</p>
+      </div>
+    </div>
+
+    <div class="footer-grid">
+      <div class="foot-card left">
+        <div class="foot-label">Author's V6.0.0 Recommended Setup</div>
+        <div class="picks-row">
+          <div class="pick-item"><strong>Roleplay LLM:</strong> <code>google/gemini-4-argon</code></div>
+          <div class="pick-item"><strong>Voice King:</strong> <b>ElevenLabs</b></div>
+        </div>
+        <div class="budget-line">Cheaper / Free Voice Picks: <b>xAI Grok TTS</b> (great realism/price) &middot; <b>Azure Speech F0</b> (500k chars/mo free) &middot; <b>Local Overtone</b> (free offline)</div>
+      </div>
+
+      <div class="foot-card right">
+        <div class="foot-label">Bring Your Own Key &middot; Zero Telemetry</div>
+        <div class="byok-main">Works on official paid AI2U (Steam &amp; itch) with your own API key or free local rig.</div>
+        <div class="byok-url">nexusmods.com/ai2uwithyoutiltheend/mods/14</div>
+      </div>
+    </div>
+  </div>
+  <div class="bottom-glow"></div>
+</div>
+</body>
+</html>

@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: #0f0a1e;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    color: #ffffff;
+  }
+  .canvas {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    background:
+      radial-gradient(1300px 760px at 50% 45%, rgba(18, 12, 36, 0.52), rgba(11, 7, 24, 0.86)),
+      url('assets/backdrop_gallery_v6.png') center / cover no-repeat;
+  }
+  .wrap {
+    position: relative;
+    z-index: 2;
+    height: 1080px;
+    padding: 60px 84px 56px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+  }
+  .kicker {
+    display: inline-block;
+    padding: 7px 16px;
+    border-radius: 999px;
+    background: rgba(199, 164, 255, 0.16);
+    border: 1px solid rgba(199, 164, 255, 0.44);
+    font-size: 14.5px;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: #e3d1ff;
+    margin-bottom: 14px;
+  }
+  h1 {
+    font-family: Georgia, 'Book Antiqua', serif;
+    font-size: 52px;
+    font-weight: 700;
+    line-height: 1.07;
+    white-space: nowrap;
+    text-shadow: 0 4px 24px rgba(0, 0, 0, 0.75);
+  }
+  h1 .accent {
+    background: linear-gradient(95deg, #ffd1ec 0%, #f2a7d4 50%, #9fdbf6 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .right-tag {
+    padding: 12px 22px;
+    border-radius: 16px;
+    background: rgba(22, 15, 44, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    text-align: right;
+    flex-shrink: 0;
+  }
+  .right-tag strong { display: block; font-size: 20px; color: #f5bfe0; }
+  .right-tag span { font-size: 15px; color: #c7b8e6; }
+
+  /* 3-Column Engine Cards */
+  .cols {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 28px;
+    flex: 1;
+    margin: 30px 0 28px;
+  }
+  .col {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background: linear-gradient(165deg, rgba(30, 21, 58, 0.86) 0%, rgba(16, 11, 34, 0.92) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 24px;
+    padding: 34px 34px 30px;
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    backdrop-filter: blur(14px);
+  }
+  .col::before {
+    content: "";
+    position: absolute;
+    left: 24px;
+    right: 24px;
+    top: 0;
+    height: 3px;
+    border-radius: 3px;
+  }
+  .col.c1::before { background: linear-gradient(90deg, transparent, #8ee6a8, transparent); }
+  .col.c2::before { background: linear-gradient(90deg, transparent, #8fd3f4, transparent); }
+  .col.c3::before { background: linear-gradient(90deg, transparent, #f2b8da, transparent); }
+
+  .tier-pill {
+    display: inline-block;
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 13.5px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    margin-bottom: 18px;
+  }
+  .c1 .tier-pill { background: rgba(142, 230, 168, 0.16); border: 1px solid rgba(142, 230, 168, 0.45); color: #9cf0b5; }
+  .c2 .tier-pill { background: rgba(143, 211, 244, 0.16); border: 1px solid rgba(143, 211, 244, 0.45); color: #a8e1fb; }
+  .c3 .tier-pill { background: rgba(242, 184, 218, 0.18); border: 1px solid rgba(242, 184, 218, 0.55); color: #ffd4ec; }
+
+  .col h2 {
+    font-family: Georgia, 'Book Antiqua', serif;
+    font-size: 34px;
+    line-height: 1.15;
+    margin-bottom: 14px;
+    color: #ffffff;
+  }
+  .col .lead {
+    font-size: 19px;
+    line-height: 1.5;
+    color: #d6c8ed;
+    margin-bottom: 22px;
+  }
+  .bullets {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+  }
+  .bullets li {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    font-size: 18.5px;
+    line-height: 1.45;
+    color: #efe5fd;
+  }
+  .chk {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 800;
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+  .c1 .chk { background: rgba(142, 230, 168, 0.18); color: #9cf0b5; }
+  .c2 .chk { background: rgba(143, 211, 244, 0.18); color: #a8e1fb; }
+  .c3 .chk { background: rgba(242, 184, 218, 0.18); color: #ffd4ec; }
+
+  .col-foot {
+    margin-top: 22px;
+    padding-top: 16px;
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    font-size: 16.5px;
+    color: #c2b2e0;
+  }
+  .col-foot b { color: #ffffff; }
+
+  /* Bottom Audio Polish Bar */
+  .polish-bar {
+    background: linear-gradient(90deg, rgba(242, 184, 218, 0.12), rgba(28, 19, 54, 0.90), rgba(143, 211, 244, 0.12));
+    border: 1px solid rgba(242, 184, 218, 0.36);
+    border-radius: 20px;
+    padding: 22px 30px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    backdrop-filter: blur(14px);
+  }
+  .polish-title {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: #f5bfe0;
+    white-space: nowrap;
+  }
+  .polish-chips {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+    flex: 1;
+  }
+  .pchip {
+    padding: 12px 16px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: 17px;
+    font-weight: 600;
+    color: #f4ecff;
+    text-align: center;
+  }
+  .bottom-glow {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 4px;
+    z-index: 5;
+    background: linear-gradient(90deg, transparent 0%, #f2b8da 28%, #9fd8f0 72%, transparent 100%);
+  }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <div class="kicker">Universal Voice System &middot; V6.0.0</div>
+        <h1>Three Voice Engines. <span class="accent">Per-Character Control.</span></h1>
+      </div>
+      <div class="right-tag">
+        <strong>No Cut-Off Subtitles</strong>
+        <span>Per-Character Voice, Pitch, Speed &amp; Live Preview</span>
+      </div>
+    </div>
+
+    <div class="cols">
+      <div class="col c1">
+        <div>
+          <div class="tier-pill">Free &middot; 100% Offline</div>
+          <h2>1. Local Original (Overtone)</h2>
+          <p class="lead">Built-in neural ONNX speech engine running right on your PC with zero cloud account or API key.</p>
+          <ul class="bullets">
+            <li><span class="chk">&#10003;</span><span>Zero cost &amp; zero internet latency &mdash; always ready offline</span></li>
+            <li><span class="chk">&#10003;</span><span>Custom per-character Pitch &amp; Speed sliders with instant <b>&#9654; Preview</b></span></li>
+            <li><span class="chk">&#10003;</span><span>Works for every character cleanly inside AI2U 1.0.3</span></li>
+          </ul>
+        </div>
+        <div class="col-foot">Best for: <b>Zero-setup offline play</b> &amp; unlimited dialogue</div>
+      </div>
+
+      <div class="col c2">
+        <div>
+          <div class="tier-pill">500k Chars/Mo Free Tier</div>
+          <h2>2. Cloud Original (Azure)</h2>
+          <p class="lead">Restore the game's original high-definition Azure neural voices using your own free Azure Speech F0 key.</p>
+          <ul class="bullets">
+            <li><span class="chk">&#10003;</span><span><b>500,000 free characters/month</b> on Azure Speech F0</span></li>
+            <li><span class="chk">&#10003;</span><span>Built-in live <b>Azure Voice Browser</b> with search &amp; locale filter</span></li>
+            <li><span class="chk">&#10003;</span><span>Full per-character voice selection, Pitch, &amp; Speed tuning</span></li>
+          </ul>
+        </div>
+        <div class="col-foot">Best for: <b>Free authentic original voices</b> with no subscriptions</div>
+      </div>
+
+      <div class="col c3">
+        <div>
+          <div class="tier-pill">Studio Quality &middot; Cloud or LAN</div>
+          <h2>3. Custom Cloud &amp; LAN TTS</h2>
+          <p class="lead">Route any character to expressive third-party cloud voices or your own self-hosted local TTS server.</p>
+          <ul class="bullets">
+            <li><span class="chk">&#10003;</span><span><b>ElevenLabs</b> (Author's Voice King) &mdash; unmatched emotion &amp; realism</span></li>
+            <li><span class="chk">&#10003;</span><span><b>xAI Grok TTS</b> &amp; OpenAI TTS &mdash; strong cheaper cloud alternatives</span></li>
+            <li><span class="chk">&#10003;</span><span>Self-hosted <b>Kokoro / Piper / AllTalk</b> over plain <code style="color:#a8e1fb">http://</code> LAN</span></li>
+          </ul>
+        </div>
+        <div class="col-foot">Best for: <b>Peak expressiveness</b> (ElevenLabs / Grok) or local GPU TTS</div>
+      </div>
+    </div>
+
+    <div class="polish-bar">
+      <div class="polish-title">V6.0.0 Audio Polish</div>
+      <div class="polish-chips">
+        <div class="pchip">Sync Subtitles With Voice</div>
+        <div class="pchip">Auto RMS Volume Normalization</div>
+        <div class="pchip">Per-Character &#9654; Voice Preview</div>
+        <div class="pchip">Clean Multi-Turn Switching</div>
+      </div>
+    </div>
+  </div>
+  <div class="bottom-glow"></div>
+</div>
+</body>
+</html>

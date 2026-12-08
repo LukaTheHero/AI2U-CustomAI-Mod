@@ -12,6 +12,19 @@ namespace AI2UCustomAI
     // and the legacy path still works.
     public static class NewInput
     {
+        public static bool IsAltHeld()
+        {
+            try
+            {
+                Keyboard kb = Keyboard.current;
+                if (kb != null && ((kb.leftAltKey != null && kb.leftAltKey.isPressed)
+                    || (kb.rightAltKey != null && kb.rightAltKey.isPressed)))
+                    return true;
+            }
+            catch { }
+            return false;
+        }
+
         public static bool WasPressed(KeyCode code)
         {
             Keyboard kb = Keyboard.current;
@@ -60,6 +73,23 @@ namespace AI2UCustomAI
                 case KeyCode.Alpha7:       key = Key.Digit7;        return true;
                 case KeyCode.Alpha8:       key = Key.Digit8;        return true;
                 case KeyCode.Alpha9:       key = Key.Digit9;        return true;
+                case KeyCode.Minus:        key = Key.Minus;         return true;
+                case KeyCode.Equals:       key = Key.Equals;        return true;
+                case KeyCode.LeftBracket:  key = Key.LeftBracket;   return true;
+                case KeyCode.RightBracket: key = Key.RightBracket;  return true;
+                case KeyCode.Backslash:    key = Key.Backslash;     return true;
+                case KeyCode.Semicolon:    key = Key.Semicolon;     return true;
+                case KeyCode.Quote:        key = Key.Quote;         return true;
+                case KeyCode.Comma:        key = Key.Comma;         return true;
+                case KeyCode.Period:       key = Key.Period;        return true;
+                case KeyCode.Slash:        key = Key.Slash;         return true;
+                case KeyCode.Insert:       key = Key.Insert;        return true;
+                case KeyCode.Delete:       key = Key.Delete;        return true;
+                case KeyCode.Home:         key = Key.Home;          return true;
+                case KeyCode.End:          key = Key.End;           return true;
+                case KeyCode.PageUp:       key = Key.PageUp;        return true;
+                case KeyCode.PageDown:     key = Key.PageDown;      return true;
+                case KeyCode.Pause:        key = Key.Pause;         return true;
             }
             return false;
         }

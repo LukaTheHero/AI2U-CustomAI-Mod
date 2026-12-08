@@ -121,6 +121,8 @@ namespace AI2UCustomAI
         static string _fetchModelError = null;
         static bool _modelDropdownOpen = false;
         static string _modelSearchQuery = "";
+        static string _modelSearchSnap = "";
+        static bool _openRouterSnap = false;
         static Vector2 _modelScroll = Vector2.zero;
 
         static List<string> _providerList = new List<string>();
@@ -132,7 +134,13 @@ namespace AI2UCustomAI
         // it for its way-out buttons, which have to work from inside Prompts.cs.
         internal static void GoToTab(int tab)
         {
-            if (tab >= 0 && tab < TabNames.Length) _tab = tab;
+            if (tab >= 0 && tab < TabNames.Length)
+                AzLater(delegate { _tab = tab; _scroll = Vector2.zero; });
+        }
+
+        internal static void Defer(Action a)
+        {
+            AzLater(a);
         }
 
         static bool IsOpenRouterBaseUrl()
@@ -143,26 +151,53 @@ namespace AI2UCustomAI
             return url != null && url.IndexOf("openrouter", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        static string _custPick;
+        static readonly Dictionary<string, string> _custResult = new Dictionary<string, string>();
+        static readonly Dictionary<string, Color> _custResultColor = new Dictionary<string, Color>();
+        static readonly HashSet<string> _custBusy = new HashSet<string>();
+
+        static GUIStyle _stTitle, _stSub, _stWrap, _stItalic, _stDim, _stBold, _stRightSmall, _stEasyBtn, _stLeftBtn;
+
+        static void EnsureStyles()
+        {
+            if (_stTitle == null || _stTitle.normal.background != null)
+            {
+                _stTitle = new GUIStyle(GUI.skin.label) { fontSize = 16, fontStyle = FontStyle.Bold };
+                _stSub = new GUIStyle(GUI.skin.label) { fontSize = 11, wordWrap = true };
+                _stSub.normal.textColor = new Color(0.62f, 0.66f, 0.72f);
+                _stWrap = new GUIStyle(GUI.skin.label) { wordWrap = true };
+                _stItalic = new GUIStyle(GUI.skin.label) { fontStyle = FontStyle.Italic, wordWrap = true };
+                _stDim = new GUIStyle(GUI.skin.label) { fontSize = 11, wordWrap = true };
+                _stDim.normal.textColor = new Color(0.62f, 0.66f, 0.72f);
+                _stBold = new GUIStyle(GUI.skin.label) { fontStyle = FontStyle.Bold };
+                _stRightSmall = new GUIStyle(GUI.skin.label) { fontSize = 10, alignment = TextAnchor.UpperRight };
+                _stRightSmall.normal.textColor = new Color(0.50f, 0.54f, 0.60f);
+                _stEasyBtn = new GUIStyle(GUI.skin.button) { fontSize = 11 };
+                _stLeftBtn = new GUIStyle(GUI.skin.button) { alignment = TextAnchor.MiddleLeft };
+            }
+        }
+
+        // ThreadPool callbacks MUST push layout state changes through AzLater so they
+        // run at the top of the next Layout pass instead of mid-Repaint.
         public static void FetchModelsAsync()
         {
             if (_fetchingModels) return;
-            _fetchingModels = true;
-            _fetchModelError = null;
 
-            string baseUrl = Plugin.CfgBaseUrl != null ? Plugin.CfgBaseUrl.Value : "";
-            string apiKey = Plugin.CfgApiKey != null ? Plugin.CfgApiKey.Value : "";
-
-            if (_buf.ContainsKey("BaseUrl") && !string.IsNullOrEmpty(_buf["BaseUrl"]))
-                baseUrl = _buf["BaseUrl"];
-            if (_buf.ContainsKey("ApiKey") && !string.IsNullOrEmpty(_buf["ApiKey"]))
-                apiKey = _buf["ApiKey"];
+            string baseUrl = Get("BaseUrl");
+            if (string.IsNullOrEmpty(baseUrl) && Plugin.CfgBaseUrl != null)
+                baseUrl = Plugin.CfgBaseUrl.Value;
+            string apiKey = Get("ApiKey");
+            if (string.IsNullOrEmpty(apiKey) && Plugin.CfgApiKey != null)
+                apiKey = Plugin.CfgApiKey.Value;
 
             if (string.IsNullOrEmpty(baseUrl))
             {
-                _fetchingModels = false;
-                _fetchModelError = "Please enter Base URL first";
+                AzLater(delegate { _fetchModelError = "Please enter Base URL first"; });
                 return;
             }
+
+            _fetchingModels = true;
+            _fetchModelError = null;
 
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
@@ -171,25 +206,11 @@ namespace AI2UCustomAI
 
                 try
                 {
-                    try
-                    {
-                        System.Net.ServicePointManager.SecurityProtocol |=
-                            System.Net.SecurityProtocolType.Tls12 |
-                            (System.Net.SecurityProtocolType)3072 |
-                            (System.Net.SecurityProtocolType)12288;
-                    }
-                    catch (Exception) { }
-
                     string clean = baseUrl.Trim().TrimEnd('/');
                     if (clean.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
                         clean = clean.Substring(0, clean.Length - "/chat/completions".Length);
 
-                    // Google publishes its catalogue at exactly one path and
-                    // authenticates on its own header, so probing the OpenAI
-                    // candidates against it only produces 404s and a misleading
-                    // "no models found".
                     bool isGoogle = Google.IsGoogle(clean);
-
                     List<string> candidates = new List<string>();
                     if (isGoogle)
                     {
@@ -211,189 +232,164 @@ namespace AI2UCustomAI
                         candidates.Add(clean + "/api/tags");
                     }
 
+                    Dictionary<string, string> headers = isGoogle
+                        ? Google.HeadersDict(apiKey)
+                        : new Dictionary<string, string>
+                        {
+                            { "HTTP-Referer", "https://github.com/LukaTheHero/AI2U-CustomAI-Mod" },
+                            { "X-Title", "AI2U Custom AI" }
+                        };
+                    if (!isGoogle && !string.IsNullOrEmpty(apiKey))
+                        headers["Authorization"] = "Bearer " + apiKey.Trim();
+
+                    int timeoutMs = HttpTransport.ConfiguredTimeoutMs(8000, 30000);
+
                     foreach (string url in candidates)
                     {
+                        HttpTransport.Response resp = HttpTransport.ExecuteSync(new HttpTransport.RequestOptions
+                        {
+                            Method = "GET",
+                            Url = url,
+                            Headers = headers,
+                            TimeoutMs = timeoutMs
+                        });
+
+                        if (resp == null || !resp.Ok || string.IsNullOrEmpty(resp.Text))
+                        {
+                            if (resp != null && !string.IsNullOrEmpty(resp.Error))
+                                err = resp.StatusCode > 0 ? ("HTTP " + resp.StatusCode + " " + resp.Error) : resp.Error;
+                            continue;
+                        }
+
                         try
                         {
-                            System.Net.HttpWebRequest req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
-                            req.Method = "GET";
-                            req.Timeout = 8000;
-                            req.ReadWriteTimeout = 8000;
-                            req.UserAgent = "AI2U-CustomAI/" + Plugin.VERSION;
-                            if (!string.IsNullOrEmpty(apiKey))
+                            JToken root = JToken.Parse(resp.Text);
+                            if (root is JObject)
                             {
-                                if (isGoogle) req.Headers["x-goog-api-key"] = apiKey.Trim();
-                                else req.Headers["Authorization"] = "Bearer " + apiKey.Trim();
-                            }
-                            req.Headers["HTTP-Referer"] = "https://github.com/ai2u-custom-ai";
-                            req.Headers["X-Title"] = "AI2U Custom AI";
-
-                            using (System.Net.HttpWebResponse resp = (System.Net.HttpWebResponse)req.GetResponse())
-                            using (System.IO.Stream s = resp.GetResponseStream())
-                            using (System.IO.StreamReader r = new System.IO.StreamReader(s, System.Text.Encoding.UTF8))
-                            {
-                                string json = r.ReadToEnd();
-                                if (!string.IsNullOrEmpty(json))
+                                JObject obj = (JObject)root;
+                                JArray data = obj["data"] as JArray;
+                                if (data != null)
                                 {
-                                    JToken root = JToken.Parse(json);
-                                    if (root is JObject)
+                                    foreach (JToken item in data)
                                     {
-                                        JObject obj = (JObject)root;
-                                        JArray data = obj["data"] as JArray;
-                                        if (data != null)
-                                        {
-                                            foreach (JToken item in data)
-                                            {
-                                                string id = item["id"] != null ? item["id"].ToString() : null;
-                                                if (!string.IsNullOrEmpty(id) && !found.Contains(id))
-                                                    found.Add(id);
-                                            }
-                                        }
-
-                                        JArray modelsArr = obj["models"] as JArray;
-                                        if (modelsArr != null)
-                                        {
-                                            foreach (JToken item in modelsArr)
-                                            {
-                                                string id = item["name"] != null ? item["name"].ToString() : (item["model"] != null ? item["model"].ToString() : null);
-                                                if (string.IsNullOrEmpty(id)) continue;
-
-                                                // Google names every entry
-                                                // "models/<id>"; left on, the id
-                                                // would build a URL with
-                                                // /models/models/<id> and 404.
-                                                if (id.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
-                                                    id = id.Substring(7);
-
-                                                // Where the catalogue says what
-                                                // a model can do, believe it.
-                                                JArray methods = item["supportedGenerationMethods"] as JArray;
-                                                if (methods != null)
-                                                {
-                                                    bool chats = false;
-                                                    foreach (JToken mm in methods)
-                                                        if (string.Equals(mm.ToString(), "generateContent", StringComparison.OrdinalIgnoreCase))
-                                                        { chats = true; break; }
-                                                    if (!chats) continue;
-                                                }
-
-                                                // generateContent is also how
-                                                // Google serves image, music,
-                                                // speech and robotics models.
-                                                // They answer, but never with
-                                                // dialogue, and offering them
-                                                // here only produces bug
-                                                // reports.
-                                                if (isGoogle && !Google.IsDialogueModel(id)) continue;
-
-                                                if (!found.Contains(id)) found.Add(id);
-                                            }
-                                        }
+                                        string id = item["id"] != null ? item["id"].ToString() : null;
+                                        if (!string.IsNullOrEmpty(id) && !found.Contains(id))
+                                            found.Add(id);
                                     }
-                                    else if (root is JArray)
-                                    {
-                                        JArray arr = (JArray)root;
-                                        foreach (JToken item in arr)
-                                        {
-                                            string id = item["id"] != null ? item["id"].ToString() : (item["name"] != null ? item["name"].ToString() : null);
-                                            if (!string.IsNullOrEmpty(id) && !found.Contains(id))
-                                                found.Add(id);
-                                        }
-                                    }
+                                }
 
-                                    if (found.Count > 0)
+                                JArray modelsArr = obj["models"] as JArray;
+                                if (modelsArr != null)
+                                {
+                                    foreach (JToken item in modelsArr)
                                     {
-                                        found.Sort(StringComparer.OrdinalIgnoreCase);
-                                        err = null;
-                                        break;
+                                        string id = item["name"] != null ? item["name"].ToString()
+                                            : (item["model"] != null ? item["model"].ToString() : null);
+                                        if (string.IsNullOrEmpty(id)) continue;
+                                        if (id.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
+                                            id = id.Substring(7);
+
+                                        JArray methods = item["supportedGenerationMethods"] as JArray;
+                                        if (methods != null)
+                                        {
+                                            bool chats = false;
+                                            foreach (JToken mm in methods)
+                                                if (string.Equals(mm.ToString(), "generateContent", StringComparison.OrdinalIgnoreCase))
+                                                { chats = true; break; }
+                                            if (!chats) continue;
+                                        }
+
+                                        if (isGoogle && !Google.IsDialogueModel(id)) continue;
+                                        if (!found.Contains(id)) found.Add(id);
                                     }
                                 }
                             }
-                        }
-                        catch (System.Net.WebException we)
-                        {
-                            string detail = we.Message;
-                            if (we.Response is System.Net.HttpWebResponse)
+                            else if (root is JArray)
                             {
-                                System.Net.HttpWebResponse wr = (System.Net.HttpWebResponse)we.Response;
-                                detail = "HTTP " + (int)wr.StatusCode + " " + wr.StatusDescription;
+                                foreach (JToken item in (JArray)root)
+                                {
+                                    string id = item["id"] != null ? item["id"].ToString()
+                                        : (item["name"] != null ? item["name"].ToString() : null);
+                                    if (!string.IsNullOrEmpty(id) && !found.Contains(id))
+                                        found.Add(id);
+                                }
                             }
-                            err = detail;
+
+                            if (found.Count > 0)
+                            {
+                                found.Sort(StringComparer.OrdinalIgnoreCase);
+                                err = null;
+                                break;
+                            }
                         }
-                        catch (Exception ex)
-                        {
-                            err = ex.Message;
-                        }
+                        catch (Exception ex) { err = ex.Message; }
                     }
                 }
                 catch (Exception e)
                 {
                     err = e.Message;
                 }
-                finally
+
+                List<string> finalFound = found;
+                string finalErr = err;
+                AzLater(delegate
                 {
                     _fetchingModels = false;
-                    if (found.Count > 0)
+                    if (finalFound.Count > 0)
                     {
-                        _modelList = found;
+                        _modelList = finalFound;
                         _fetchModelError = null;
                     }
                     else
                     {
-                        _fetchModelError = err ?? "No models returned from endpoint";
+                        _fetchModelError = finalErr ?? "No models returned from endpoint";
                     }
-                }
+                });
             });
         }
 
         public static void SetBaseUrlQuick(string url)
         {
             if (string.IsNullOrEmpty(url)) return;
-            _buf["BaseUrl"] = url;
-            if (Plugin.CfgBaseUrl != null)
+            AzLater(delegate
             {
-                Plugin.CfgBaseUrl.Value = url;
-                Plugin.SaveCfg();
-            }
-            Note("Base URL set to: " + url);
+                _buf["BaseUrl"] = url;
+                if (Plugin.CfgBaseUrl != null)
+                {
+                    Plugin.CfgBaseUrl.Value = url;
+                    Plugin.SaveCfg();
+                }
+                Note("Base URL set to: " + url);
+            });
         }
 
         public static void FetchProvidersAsync()
         {
             if (_fetchingProviders) return;
 
-            // Hard stop, not a UI guard. Everything below posts CfgApiKey to
-            // openrouter.ai as a Bearer token. Reached with a Google endpoint
-            // configured - or any other - it would hand that provider's key to
-            // an unrelated company. The button is already disabled off
-            // OpenRouter, but a disabled button is a suggestion, not a
-            // boundary, and profile switching can change the endpoint while
-            // this panel is open.
             if (!IsOpenRouterBaseUrl())
             {
-                _fetchProviderError = "Provider routing is an OpenRouter feature.";
+                AzLater(delegate { _fetchProviderError = "Provider routing is an OpenRouter feature."; });
                 return;
             }
-
-            _fetchingProviders = true;
-            _fetchProviderError = null;
 
             string curModel = Get("Model");
             if (string.IsNullOrEmpty(curModel) && Plugin.CfgModel != null)
                 curModel = Plugin.CfgModel.Value;
             curModel = (curModel ?? "").Trim();
 
-            string apiKey = Plugin.CfgApiKey != null ? Plugin.CfgApiKey.Value : "";
-            if (_buf.ContainsKey("ApiKey") && !string.IsNullOrEmpty(_buf["ApiKey"]))
-                apiKey = _buf["ApiKey"];
+            string apiKey = Get("ApiKey");
+            if (string.IsNullOrEmpty(apiKey) && Plugin.CfgApiKey != null)
+                apiKey = Plugin.CfgApiKey.Value;
 
             if (string.IsNullOrEmpty(curModel))
             {
-                _fetchingProviders = false;
-                _fetchProviderError = "Please specify a Model first";
+                AzLater(delegate { _fetchProviderError = "Please specify a Model first"; });
                 return;
             }
 
+            _fetchingProviders = true;
+            _fetchProviderError = null;
             _lastFetchedProviderModel = curModel;
 
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
@@ -403,72 +399,71 @@ namespace AI2UCustomAI
 
                 try
                 {
-                    try
+                    string url = "https://openrouter.ai/api/v1/models/" + Uri.EscapeUriString(curModel) + "/endpoints";
+                    Dictionary<string, string> headers = new Dictionary<string, string>
                     {
-                        System.Net.ServicePointManager.SecurityProtocol |=
-                            System.Net.SecurityProtocolType.Tls12 |
-                            (System.Net.SecurityProtocolType)3072 |
-                            (System.Net.SecurityProtocolType)12288;
-                    }
-                    catch (Exception) { }
-
-                    string url = "https://openrouter.ai/api/v1/models/" + curModel + "/endpoints";
-                    System.Net.HttpWebRequest req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
-                    req.Method = "GET";
-                    req.Timeout = 8000;
-                    req.ReadWriteTimeout = 8000;
-                    req.UserAgent = "AI2U-CustomAI/" + Plugin.VERSION;
+                        { "HTTP-Referer", "https://github.com/LukaTheHero/AI2U-CustomAI-Mod" },
+                        { "X-Title", "AI2U Custom AI" }
+                    };
                     if (!string.IsNullOrEmpty(apiKey))
-                        req.Headers["Authorization"] = "Bearer " + apiKey.Trim();
-                    req.Headers["HTTP-Referer"] = "https://github.com/ai2u-custom-ai";
-                    req.Headers["X-Title"] = "AI2U Custom AI";
+                        headers["Authorization"] = "Bearer " + apiKey.Trim();
 
-                    using (System.Net.HttpWebResponse resp = (System.Net.HttpWebResponse)req.GetResponse())
-                    using (System.IO.Stream s = resp.GetResponseStream())
-                    using (System.IO.StreamReader r = new System.IO.StreamReader(s, System.Text.Encoding.UTF8))
+                    HttpTransport.Response resp = HttpTransport.ExecuteSync(new HttpTransport.RequestOptions
                     {
-                        string json = r.ReadToEnd();
-                        if (!string.IsNullOrEmpty(json))
-                        {
-                            JToken root = JToken.Parse(json);
-                            JToken data = root["data"];
-                            JArray endpoints = null;
-                            if (data is JObject && ((JObject)data)["endpoints"] is JArray)
-                                endpoints = (JArray)((JObject)data)["endpoints"];
-                            else if (data is JArray)
-                                endpoints = (JArray)data;
+                        Method = "GET",
+                        Url = url,
+                        Headers = headers,
+                        TimeoutMs = HttpTransport.ConfiguredTimeoutMs(8000, 30000)
+                    });
 
-                            if (endpoints != null)
+                    if (resp != null && resp.Ok && !string.IsNullOrEmpty(resp.Text))
+                    {
+                        JToken root = JToken.Parse(resp.Text);
+                        JToken data = root["data"];
+                        JArray endpoints = null;
+                        if (data is JObject && ((JObject)data)["endpoints"] is JArray)
+                            endpoints = (JArray)((JObject)data)["endpoints"];
+                        else if (data is JArray)
+                            endpoints = (JArray)data;
+
+                        if (endpoints != null)
+                        {
+                            foreach (JToken ep in endpoints)
                             {
-                                foreach (JToken ep in endpoints)
-                                {
-                                    string pName = ep["provider_name"] != null ? ep["provider_name"].ToString() : null;
-                                    if (string.IsNullOrEmpty(pName) && ep["tag"] != null)
-                                        pName = ep["tag"].ToString();
-                                    if (!string.IsNullOrEmpty(pName) && !found.Contains(pName))
-                                        found.Add(pName);
-                                }
+                                string pName = ep["provider_name"] != null ? ep["provider_name"].ToString() : null;
+                                if (string.IsNullOrEmpty(pName) && ep["tag"] != null)
+                                    pName = ep["tag"].ToString();
+                                if (!string.IsNullOrEmpty(pName) && !found.Contains(pName))
+                                    found.Add(pName);
                             }
                         }
+                    }
+                    else if (resp != null && !string.IsNullOrEmpty(resp.Error))
+                    {
+                        err = resp.StatusCode > 0 ? ("HTTP " + resp.StatusCode + " " + resp.Error) : resp.Error;
                     }
                 }
                 catch (Exception ex)
                 {
                     err = ex.Message;
                 }
-                finally
+
+                List<string> finalFound = found;
+                string finalErr = err;
+                string modelCopy = curModel;
+                AzLater(delegate
                 {
                     _fetchingProviders = false;
-                    if (found.Count > 0)
+                    if (finalFound.Count > 0)
                     {
-                        _providerList = found;
+                        _providerList = finalFound;
                         _fetchProviderError = null;
                     }
                     else
                     {
-                        _fetchProviderError = err != null ? err : "No specific endpoints returned for " + curModel;
+                        _fetchProviderError = finalErr ?? "No specific endpoints returned for " + modelCopy;
                     }
-                }
+                });
             });
         }
 
@@ -493,17 +488,83 @@ namespace AI2UCustomAI
             else Open();
         }
 
+        internal static void OnSceneLoaded()
+        {
+            // Never call Close() here: restoring cursor/input snapshots captured in the
+            // unloaded scene would clobber the incoming scene's cursor and InputManager.
+            IsOpen = false;
+            _isResizing = false;
+            _inputWasGated = false;
+            _hiddenCanvases.Clear();
+            SaveWindowRect();
+        }
+
+        static void LoadWindowRect()
+        {
+            float defW = Mathf.Min(1176f, Screen.width - 40f);
+            float defH = Mathf.Min(924f, Screen.height - 40f);
+            float x = Mathf.Max(0f, (Screen.width - defW) * 0.5f);
+            float y = Mathf.Max(0f, (Screen.height - defH) * 0.5f);
+            float w = defW, h = defH;
+
+            try
+            {
+                string raw = Plugin.CfgPanelRect != null ? (Plugin.CfgPanelRect.Value ?? "").Trim() : "";
+                if (raw.Length > 0)
+                {
+                    string[] parts = raw.Split(',');
+                    float px, py, pw, ph;
+                    if (parts.Length == 4
+                        && float.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out px)
+                        && float.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out py)
+                        && float.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out pw)
+                        && float.TryParse(parts[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out ph))
+                    {
+                        w = Mathf.Clamp(pw, 750f, Mathf.Max(750f, Screen.width - 10f));
+                        h = Mathf.Clamp(ph, 520f, Mathf.Max(520f, Screen.height - 10f));
+                        x = Mathf.Clamp(px, 0f, Mathf.Max(0f, Screen.width - w));
+                        y = Mathf.Clamp(py, 0f, Mathf.Max(0f, Screen.height - h));
+                    }
+                }
+            }
+            catch { }
+
+            _win = new Rect(x, y, w, h);
+        }
+
+        static void SaveWindowRect()
+        {
+            if (Plugin.CfgPanelRect == null || _win.width < 100f || _win.height < 100f) return;
+            try
+            {
+                string next = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "{0:0},{1:0},{2:0},{3:0}", _win.x, _win.y, _win.width, _win.height);
+                if (!string.Equals(Plugin.CfgPanelRect.Value, next, StringComparison.Ordinal))
+                {
+                    Plugin.CfgPanelRect.Value = next;
+                    Plugin.SaveCfg();
+                }
+            }
+            catch { }
+        }
+
         public static void Open()
         {
             if (IsOpen) return;
             IsOpen = true;
 
-            float targetW = Mathf.Min(1176f, Screen.width - 40f);
-            float targetH = Mathf.Min(924f, Screen.height - 40f);
-            _win.width = targetW;
-            _win.height = targetH;
-            _win.x = Mathf.Max(0f, (Screen.width - _win.width) * 0.5f);
-            _win.y = Mathf.Max(0f, (Screen.height - _win.height) * 0.5f);
+            if (!_placed)
+            {
+                LoadWindowRect();
+                _placed = true;
+            }
+            else
+            {
+                _win.width = Mathf.Clamp(_win.width, 750f, Mathf.Max(750f, Screen.width - 10f));
+                _win.height = Mathf.Clamp(_win.height, 520f, Mathf.Max(520f, Screen.height - 10f));
+                _win.x = Mathf.Clamp(_win.x, 0f, Mathf.Max(0f, Screen.width - _win.width));
+                _win.y = Mathf.Clamp(_win.y, 0f, Mathf.Max(0f, Screen.height - _win.height));
+            }
 
             LoadBuffers();
             _status = null;
@@ -525,6 +586,9 @@ namespace AI2UCustomAI
         {
             if (!IsOpen) return;
             IsOpen = false;
+            _isResizing = false;
+            try { if (GUIUtility.hotControl != 0) GUIUtility.hotControl = 0; } catch { }
+            SaveWindowRect();
 
             HideGameCanvases(false);
             GateInput(false);
@@ -725,47 +789,23 @@ namespace AI2UCustomAI
 
         static void DrawWindow(int id)
         {
-            // Clicks the Voice tab queued in the previous event take effect here,
-            // before this event lays anything out (see _azLater).
+            EnsureStyles();
             if (LayoutPass) RunQueuedClicks();
 
-            // The default skin's window and box styles have no background texture
-            // in a built player, so the panel paints its own.
             GUI.DrawTexture(new Rect(0f, 0f, _win.width, _win.height), _panelBg);
 
             GUILayout.BeginArea(new Rect(14f, 12f, _win.width - 28f, _win.height - 24f));
 
             GUILayout.BeginHorizontal();
-            GUIStyle title = new GUIStyle(GUI.skin.label);
-            title.fontSize = 16;
-            title.fontStyle = FontStyle.Bold;
-            GUILayout.Label("AI2U Custom AI", title);
+            GUILayout.Label("AI2U Custom AI", _stTitle);
             GUILayout.Space(8f);
-
-            // Named here so a screenshot in a bug report identifies the build
-            // without anyone having to ask which store it came from.
-            GUIStyle sub = new GUIStyle(GUI.skin.label);
-            sub.fontSize = 11;
-            sub.normal.textColor = new Color(0.62f, 0.66f, 0.72f);
-            GUILayout.Label(Platform.Store + " build", sub);
+            GUILayout.Label(Platform.Store + " build", _stDim);
 
             GUILayout.FlexibleSpace();
 
             GUILayout.BeginVertical();
-            // Game version
-            GUIStyle gameVersion = new GUIStyle(GUI.skin.label);
-            gameVersion.fontSize = 10;
-            gameVersion.normal.textColor = new Color(0.50f, 0.54f, 0.60f);
-            gameVersion.alignment = TextAnchor.UpperRight;
-            GUILayout.Label("Game " + Application.version, gameVersion);
+            GUILayout.Label("Game " + Application.version, _stRightSmall);
 
-            // Mod version and update check.
-            //
-            // Three states, not two. "Could not check" used to fall through to the
-            // green up-to-date branch, because a failed fetch leaves LatestVersion
-            // null and null was read as "nothing newer exists". The URL 404'd on
-            // every launch, so the panel confidently reassured everyone while
-            // knowing nothing. Grey and honest beats green and wrong.
             if (Plugin.VersionCheckDone)
             {
                 bool outdated = Plugin.LatestVersion != null;
@@ -776,9 +816,9 @@ namespace AI2UCustomAI
                 versionStyle.alignment = TextAnchor.UpperRight;
                 versionStyle.fontStyle = outdated ? FontStyle.Bold : FontStyle.Normal;
                 versionStyle.normal.textColor =
-                    outdated ? new Color(1f, 0.4f, 0.4f)          // red: act on this
-                  : failed  ? new Color(0.62f, 0.66f, 0.72f)     // grey: no claim made
-                            : new Color(0.4f, 0.9f, 0.4f);       // green: verified current
+                    outdated ? new Color(1f, 0.4f, 0.4f)
+                  : failed  ? new Color(0.62f, 0.66f, 0.72f)
+                            : new Color(0.4f, 0.9f, 0.4f);
 
                 string versionText =
                     outdated ? "Mod v" + Plugin.VERSION + " (update: " + Plugin.LatestVersion + ")"
@@ -788,15 +828,17 @@ namespace AI2UCustomAI
             }
             else
             {
-                GUIStyle checkingStyle = new GUIStyle(sub);
+                GUIStyle checkingStyle = new GUIStyle(_stDim);
                 checkingStyle.alignment = TextAnchor.UpperRight;
                 GUILayout.Label("Mod v" + Plugin.VERSION, checkingStyle);
             }
             GUILayout.EndVertical();
 
             GUILayout.Space(8f);
-            GUILayout.Label("F9 or Esc to close");
+            GUILayout.Label("F9, Alt+M or Esc to close");
             GUILayout.EndHorizontal();
+
+            GUIStyle sub = _stSub;
 
             GUILayout.Space(6f);
 
@@ -852,8 +894,8 @@ namespace AI2UCustomAI
 
                 if (GUILayout.Button(label, ts, GUILayout.Height(34f)))
                 {
-                    _tab = i;
-                    _scroll = Vector2.zero;
+                    int picked = i;
+                    AzLater(delegate { _tab = picked; _scroll = Vector2.zero; });
                 }
             }
             GUILayout.FlexibleSpace();
@@ -880,6 +922,31 @@ namespace AI2UCustomAI
             // ================= SETUP =========================================
             if (_tab == 0)
             {
+                if (Plugin.CfgHideOnboarding == null || !Plugin.CfgHideOnboarding.Value)
+                {
+                    GUILayout.BeginVertical(GUI.skin.box);
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("Quick Start (3 Steps)", _stBold);
+                    GUILayout.FlexibleSpace();
+                    if (GUILayout.Button("Hide guide", _stEasyBtn, GUILayout.Width(86f), GUILayout.Height(20f)))
+                    {
+                        AzLater(delegate
+                        {
+                            if (Plugin.CfgHideOnboarding != null)
+                            {
+                                Plugin.CfgHideOnboarding.Value = true;
+                                Plugin.SaveCfg();
+                            }
+                        });
+                    }
+                    GUILayout.EndHorizontal();
+                    PlainNote("  1. Pick an Easy URL preset below (or enter Base URL), paste your API key, and choose/fetch a Model.");
+                    PlainNote("  2. Visit the Voice tab to choose Local Original (offline, 0 keys needed), Azure, or Custom Cloud TTS.");
+                    PlainNote("  3. Hit Test text + Test voice below, then press Save.");
+                    GUILayout.EndVertical();
+                    GUILayout.Space(4f);
+                }
+
                 Header("Profiles");
                 GUILayout.BeginHorizontal();
                 Label("Active Profile");
@@ -898,7 +965,8 @@ namespace AI2UCustomAI
                     {
                         if (ProfileManager.CurrentProfile != p)
                         {
-                            ProfileManager.SwitchToProfile(p);
+                            int nextProf = p;
+                            AzLater(delegate { ProfileManager.SwitchToProfile(nextProf); });
                         }
                     }
                 }
@@ -911,60 +979,24 @@ namespace AI2UCustomAI
                     + "that door, and which model answers. Fill them in, press Test text, and she is "
                     + "yours. Everything on the other tabs already has a sane default.", sub);
 
-                // Quick preset buttons for popular API providers
+                // Quick preset buttons for popular API providers (wrapped neatly across 2 rows)
                 GUILayout.BeginHorizontal();
-                Label("Easy URL");
-                GUIStyle easyBtnStyle = new GUIStyle(GUI.skin.button);
-                easyBtnStyle.fontSize = 11;
-                if (GUILayout.Button("OpenRouter", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick("https://openrouter.ai/api/v1");
-                }
-                if (GUILayout.Button("OpenAI", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick("https://api.openai.com/v1");
-                }
-                // Native Google AI Studio. Three separate Nexus reports said the
-                // only way they could reach Gemini was to pay OpenRouter to
-                // relay it, so this endpoint gets a button of its own rather
-                // than a line in the documentation nobody reads.
-                if (GUILayout.Button("Google AI Studio", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick(Google.DEFAULT_BASE);
-                }
-                if (GUILayout.Button("DeepSeek", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick("https://api.deepseek.com/v1");
-                }
-                // xAI direct. The mod has shipped Grok TTS since 4.x, which made
-                // people reasonably assume Grok text worked too - it did not,
-                // and the reason was the OpenRouter-only fields now gated in
-                // Bridge, not the URL. The button removes the other half of the
-                // guesswork.
-                if (GUILayout.Button("xAI (Grok)", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick("https://api.x.ai/v1");
-                }
-                if (GUILayout.Button("Groq", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick("https://api.groq.com/openai/v1");
-                }
-                if (GUILayout.Button("Astropond", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick("https://astropond.com/v1");
-                }
-                if (GUILayout.Button("Ollama", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick("http://localhost:11434/v1");
-                }
-                if (GUILayout.Button("LM Studio", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick("http://localhost:1234/v1");
-                }
-                if (GUILayout.Button("LinkAPI", easyBtnStyle, GUILayout.Height(22f)))
-                {
-                    SetBaseUrlQuick("https://api.linkapi.ai/v1");
-                }
+                Label("Easy URL (Cloud)");
+                if (GUILayout.Button("OpenRouter", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick("https://openrouter.ai/api/v1");
+                if (GUILayout.Button("OpenAI", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick("https://api.openai.com/v1");
+                if (GUILayout.Button("Google AI Studio", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick(Google.DEFAULT_BASE);
+                if (GUILayout.Button("DeepSeek", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick("https://api.deepseek.com/v1");
+                if (GUILayout.Button("xAI (Grok)", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick("https://api.x.ai/v1");
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+
+                GUILayout.BeginHorizontal();
+                Label("Easy URL (Fast / Local)");
+                if (GUILayout.Button("Groq", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick("https://api.groq.com/openai/v1");
+                if (GUILayout.Button("Astropond", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick("https://astropond.com/v1");
+                if (GUILayout.Button("Ollama", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick("http://localhost:11434/v1");
+                if (GUILayout.Button("LM Studio", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick("http://localhost:1234/v1");
+                if (GUILayout.Button("LinkAPI", _stEasyBtn, GUILayout.Height(22f))) SetBaseUrlQuick("https://api.linkapi.ai/v1");
                 GUILayout.FlexibleSpace();
                 GUILayout.EndHorizontal();
 
@@ -1002,8 +1034,28 @@ namespace AI2UCustomAI
                 GUILayout.Label("  Tradeoff while it is on: the ending gems and reward icons come from AI2U's "
                     + "reply to the summary call, so the ending screen shows the written recap without them.", sub);
 
-                Header("Debug");
+                Header("Connection & Transport");
+                IntRow("RequestTimeoutSeconds", "Request timeout (sec)");
+                Bool(Plugin.CfgAllowSelfSignedHttps,
+                    "Allow self-signed HTTPS certificates on localhost / LAN endpoints");
+
+                Header("Debug & Recovery");
                 Bool(Plugin.CfgLogPayloads, "Log request and reply payloads to the BepInEx console");
+
+                GUILayout.BeginHorizontal();
+                GUILayout.Space(14f);
+                if (GUILayout.Button("Unstuck Active Character", GUILayout.Width(210f), GUILayout.Height(26f)))
+                {
+                    Note(Unstuck.RecoverNow()
+                        ? "Reset active character movement / NavMesh state."
+                        : "No stuck character movement detected in this scene.");
+                }
+                GUILayout.Space(10f);
+                string diagProf = Plugin.CfgPromptProfile != null ? Plugin.CfgPromptProfile.Value : "Auto";
+                string diagVoice = Plugin.CfgVoiceChoice != null ? Plugin.CfgVoiceChoice.Value : "local";
+                GUILayout.Label("Prompt: " + diagProf + "   ·   Voice: " + diagVoice + "   ·   Difficulty: " + Difficulty.Names[Difficulty.Tier()], _stDim);
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
             }
 
             // ================= VOICE =========================================
@@ -1117,18 +1169,54 @@ namespace AI2UCustomAI
                 FloatRow("GrokSpeed", "Speed", isCustom);
                 IntRow("GrokSampleRate", "Sample rate", isCustom);
                 Bool(Plugin.CfgGrokNormalize, "Expand numbers and abbreviations into words before speaking", isCustom);
-                Bool(Plugin.CfgTtsNormalize, "Normalise loudness across voices", isCustom);
+                Bool(Plugin.CfgTtsNormalize, "Normalise loudness across voices", isCustom || isLocal);
                 Bool(Plugin.CfgSpeakActions, "Read *actions* aloud too (off: speak only her words)", true);
+                Bool(Plugin.CfgSyncTextWithVoice, "Sync subtitles with voice (wait for audio before revealing text)", true);
+                Bool(Plugin.CfgShowSecondaryVoices, "Show secondary roles (Dark Siren, Magic Circle, Ghost)", true, true);
 
                 // Azure has its own per-character voices (see Voices.cs for why
                 // they are no longer shared with the Custom Endpoint fields).
                 if (isAzure) AzureCharacterVoices();
-                else PerCharacterVoices(isCustom);
+                else PerCharacterVoices(isLocal, isCustom);
             }
 
             // ================= MODEL =========================================
             if (_tab == 2)
             {
+                Header("Prompt Assembly");
+                GUILayout.BeginHorizontal();
+                Label("Prompt profile");
+                string[] profileChoices = { "Auto", "Full", "Balanced", "Compact" };
+                string curProf = Plugin.CfgPromptProfile != null ? Plugin.CfgPromptProfile.Value : "Auto";
+                int profIdx = Array.FindIndex(profileChoices, p => string.Equals(p, curProf, StringComparison.OrdinalIgnoreCase));
+                if (profIdx < 0) profIdx = 0;
+                int nextProfIdx = GUILayout.Toolbar(profIdx, profileChoices, GUILayout.Width(340f), GUILayout.Height(24f));
+                if (nextProfIdx != profIdx && Plugin.CfgPromptProfile != null)
+                {
+                    Plugin.CfgPromptProfile.Value = profileChoices[nextProfIdx];
+                    Plugin.SaveCfg();
+                    Note("Prompt profile set to: " + profileChoices[nextProfIdx]);
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+                PlainNote("  Auto uses Full on cloud models (or Compact when Local Model Optimization is ticked). Balanced trims secondary noise; Compact is tailored for small local LLMs.");
+
+                GUILayout.BeginHorizontal();
+                Label("System placement");
+                string[] placeChoices = { "Consolidated", "PerSection" };
+                string curPlace = Plugin.CfgSystemPlacement != null ? Plugin.CfgSystemPlacement.Value : "Consolidated";
+                int placeIdx = string.Equals(curPlace, "PerSection", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                int nextPlaceIdx = GUILayout.Toolbar(placeIdx, placeChoices, GUILayout.Width(220f), GUILayout.Height(24f));
+                if (nextPlaceIdx != placeIdx && Plugin.CfgSystemPlacement != null)
+                {
+                    Plugin.CfgSystemPlacement.Value = placeChoices[nextPlaceIdx];
+                    Plugin.SaveCfg();
+                    Note("System placement set to: " + placeChoices[nextPlaceIdx]);
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+                PlainNote("  Consolidated merges system prompts into one structured block (best for DeepSeek, Llama, LM Studio, and OpenAI). PerSection keeps the legacy multi-system split.");
+
                 Header("Sampling");
                 GUILayout.Label("  How the model itself is driven. The defaults suit every endpoint the mod "
                     + "has been tested against; change these only if your provider misbehaves.", sub);
@@ -1144,7 +1232,7 @@ namespace AI2UCustomAI
                     + "expression vocabulary to send her in the first place.", sub);
 
                 Header("Local Model Optimization (Ollama / LM Studio)");
-                Bool(Plugin.CfgLocalModelMode, "Optimize prompts for Local AI models (minimal context / fast replies)");
+                Bool(Plugin.CfgLocalModelMode, "Optimize prompts for Local AI models (minimal context / fast replies)", true, true);
                 if (Plugin.CfgLocalModelMode != null && Plugin.CfgLocalModelMode.Value)
                 {
                     GUILayout.BeginVertical(GUI.skin.box);
@@ -1186,11 +1274,9 @@ namespace AI2UCustomAI
                 GUILayout.Label("  The heart of the mod. Off, she improvises a character from a name. "
                     + "Leave it on unless you are debugging.");
                 Bool(Plugin.CfgSendMechanics, "How her own home works" + ModTag);
-                GUILayout.Label("  The procedure around her level's puzzles, which the game never sends: "
-                    + "that the circle stays dead until the shelves are turned, what a summoned soul "
-                    + "costs, what a wrong potion does. Her answers were already being forwarded; this "
-                    + "is what to do with them. Anything randomised per playthrough is read live rather "
-                    + "than written down, and she is told to be vague instead of inventing a detail.");
+                GUILayout.Label("  The procedural rules around her level's puzzles, which the game never sends: "
+                    + "what prerequisites unlock interactive objects, what costs apply, and what traps or "
+                    + "hazards exist. Any values randomised per run are read live, and she stays in character.");
                 Bool(Plugin.CfgSendFeelings, "Her own patience and what actually annoys her");
                 GUILayout.Label("  Information only: her patience and irritation counters, told to her "
                     + "as her own felt state. Also corrects the thing everyone assumes: the game only "
@@ -1255,7 +1341,7 @@ namespace AI2UCustomAI
                             + "every level of the game. If you have not finished all of it, that is "
                             + "real spoilers.");
                         if (DangerButton("Show Canalpa settings  -  SPOILER WARNING"))
-                            _canalpaSpoilers = true;
+                            AzLater(delegate { _canalpaSpoilers = true; });
                     }
                     else
                     {
@@ -1368,7 +1454,7 @@ namespace AI2UCustomAI
                 Bool(Plugin.CfgOocEnabled,
                     // No [MOD] tag: the tag marks additions to the game's own
                     // fiction. This changes nothing about who she is.
-                    "Out-of-character developer mode");
+                    "Out-of-character developer mode", true, true);
                 // PlainNote, not Note: Note sets the footer status line, which is
                 // for one-shot feedback after a click. Calling it from layout code
                 // rewrote the footer on every repaint, so this text pinned itself
@@ -1400,7 +1486,7 @@ namespace AI2UCustomAI
                     + "of the act stays hers, and doors, trust and items still only move through the "
                     + "engine.");
                 Bool(Plugin.CfgTimeskipEnabled,
-                    "Timeskip marker");
+                    "Timeskip marker", true, true);
                 if (Plugin.CfgTimeskipEnabled != null && Plugin.CfgTimeskipEnabled.Value)
                     PlainNote("  Put " + Roleplay.TimeskipTag + " anywhere in a message and the time you "
                         + "describe has passed in the fiction: she picks the scene up on the far side of "
@@ -1434,8 +1520,11 @@ namespace AI2UCustomAI
 
             GUILayout.Space(8f);
             GUILayout.EndScrollView();
+            GUILayout.EndVertical();
+            GUILayout.EndHorizontal();
 
             GUILayout.Space(6f);
+            bool wantClose = false;
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Save", GUILayout.Height(28f))) Commit();
             if (GUILayout.Button("Reload", GUILayout.Height(28f)))
@@ -1444,8 +1533,7 @@ namespace AI2UCustomAI
                 Note("Reloaded from the config file; unsaved edits discarded.");
             }
             if (GUILayout.Button("Set to default", GUILayout.Height(28f))) SetTabToDefault();
-            if (GUILayout.Button("Close", GUILayout.Height(28f))) { Close(); GUILayout.EndHorizontal();
-                GUILayout.EndArea(); return; }
+            if (GUILayout.Button("Close", GUILayout.Height(28f))) wantClose = true;
             GUILayout.EndHorizontal();
 
             if (_status != null && Time.realtimeSinceStartup < _statusUntil)
@@ -1457,6 +1545,8 @@ namespace AI2UCustomAI
 
             HandleWindowResize();
             GUI.DragWindow(new Rect(0f, 0f, _win.width - 40f, 40f));
+
+            if (wantClose) Close();
         }
 
         static void HandleWindowResize()
@@ -1498,6 +1588,7 @@ namespace AI2UCustomAI
             {
                 GUIUtility.hotControl = 0;
                 _isResizing = false;
+                SaveWindowRect();
                 e.Use();
             }
         }
@@ -1523,31 +1614,34 @@ namespace AI2UCustomAI
         // shows up in both.
         static void StartTest(bool voice)
         {
-            Commit();
+            AzLater(delegate
+            {
+                Commit();
 
-            MonoBehaviour host = HotkeyWatcher.Host;
-            if (host == null)
-            {
-                if (voice) { _resVoice = "no coroutine host"; _resVoiceColor = Color.red; }
-                else { _resText = "no coroutine host"; _resTextColor = Color.red; }
-                Plugin.Log.LogWarning("Overlay: the hotkey watcher is gone, so the test cannot run.");
-                return;
-            }
+                MonoBehaviour host = HotkeyWatcher.Host;
+                if (host == null)
+                {
+                    if (voice) { _resVoice = "no coroutine host"; _resVoiceColor = Color.red; }
+                    else { _resText = "no coroutine host"; _resTextColor = Color.red; }
+                    Plugin.Log.LogWarning("Overlay: the hotkey watcher is gone, so the test cannot run.");
+                    return;
+                }
 
-            if (voice)
-            {
-                _busyVoice = true;
-                _resVoice = "running...";
-                _resVoiceColor = Color.white;
-                host.StartCoroutine(Wrap(ModUiPatch.RunVoiceTest(VoiceReport), true));
-            }
-            else
-            {
-                _busyText = true;
-                _resText = "running...";
-                _resTextColor = Color.white;
-                host.StartCoroutine(Wrap(ModUiPatch.RunTest(TextReport), false));
-            }
+                if (voice)
+                {
+                    _busyVoice = true;
+                    _resVoice = "running...";
+                    _resVoiceColor = Color.white;
+                    host.StartCoroutine(Wrap(ModUiPatch.RunVoiceTest(VoiceReport), true));
+                }
+                else
+                {
+                    _busyText = true;
+                    _resText = "running...";
+                    _resTextColor = Color.white;
+                    host.StartCoroutine(Wrap(ModUiPatch.RunTest(TextReport), false));
+                }
+            });
         }
 
         // Clears the busy flag even if the inner coroutine throws, so a failed
@@ -1761,22 +1855,25 @@ namespace AI2UCustomAI
                 {
                     Plugin.CfgDifficulty, Plugin.CfgCustomFavorability,
                     Plugin.CfgCustomFavorabilityPercent, Plugin.CfgBlockGameAi,
-                    Plugin.CfgOwnExtras, Plugin.CfgLogPayloads,
+                    Plugin.CfgOwnExtras, Plugin.CfgRequestTimeoutSeconds,
+                    Plugin.CfgAllowSelfSignedHttps, Plugin.CfgLogPayloads,
                 };
                 // CfgGameVoiceKey and CfgGameVoiceRegion are deliberately absent:
                 // the key is a fetched credential (same protection as every other
                 // key), and the region belongs to that credential.
                 case 1: return new ConfigEntryBase[]
                 {
-                    Plugin.CfgForceLocalVoice, Plugin.CfgGameVoice,
+                    Plugin.CfgVoiceChoice, Plugin.CfgForceLocalVoice, Plugin.CfgGameVoice,
                     Plugin.CfgGrokEnabled, Plugin.CfgTtsVolume, Plugin.CfgGrokLanguage,
                     Plugin.CfgGrokSpeed, Plugin.CfgGrokSampleRate,
                     Plugin.CfgGrokNormalize, Plugin.CfgTtsNormalize,
-                    Plugin.CfgSpeakActions, Plugin.CfgGrokToggleKey,
+                    Plugin.CfgSpeakActions, Plugin.CfgSyncTextWithVoice,
+                    Plugin.CfgShowSecondaryVoices, Plugin.CfgGrokToggleKey,
                     Plugin.CfgAzureExpressive, Plugin.CfgAzureOriginalTuning,
                 };
                 case 2: return new ConfigEntryBase[]
                 {
+                    Plugin.CfgPromptProfile, Plugin.CfgSystemPlacement, Plugin.CfgLocalModelMode,
                     Plugin.CfgTemperature, Plugin.CfgMaxTokens, Plugin.CfgReplyWordLimit,
                     Plugin.CfgRetries,
                     Plugin.CfgHideReasoning, Plugin.CfgJsonMode, Plugin.CfgClampValues,
@@ -1944,7 +2041,7 @@ namespace AI2UCustomAI
                     + "as 1: a real action always registers at least a point.");
 
             GUILayout.Space(8f);
-            Bool(Plugin.CfgCustomFavorability, "Custom favorability speed (trust numbers only - the rest of difficulty stays)");
+            Bool(Plugin.CfgCustomFavorability, "Custom favorability speed (trust numbers only - the rest of difficulty stays)", true, true);
 
             if (Difficulty.CustomOn)
             {
@@ -2066,12 +2163,16 @@ namespace AI2UCustomAI
             bool after = GUILayout.Toggle(before, "  " + label + "   " + Skull(), s);
             if (after != before)
             {
-                cfg.Value = after;
-                Plugin.SaveCfg();
-                Note(label.Replace(ModTag, string.Empty) + (after ? ": ON - " + armedText : ": off"));
+                bool nextVal = after;
+                AzLater(delegate
+                {
+                    cfg.Value = nextVal;
+                    Plugin.SaveCfg();
+                    Note(label.Replace(ModTag, string.Empty) + (nextVal ? ": ON - " + armedText : ": off"));
+                });
             }
 
-            if (after)
+            if (before)
             {
                 GUIStyle armed = new GUIStyle(GUI.skin.label);
                 armed.fontStyle = FontStyle.Bold;
@@ -2263,10 +2364,12 @@ namespace AI2UCustomAI
         // at the start of the next Layout pass (DrawWindow); and whatever depends
         // on typed text is worked out in the Layout pass and reused by the event.
         static readonly List<Action> _azLater = new List<Action>();
+        static readonly object _azLaterLock = new object();
 
         static void AzLater(Action a)
         {
-            if (a != null) _azLater.Add(a);
+            if (a == null) return;
+            lock (_azLaterLock) _azLater.Add(a);
         }
 
         static bool LayoutPass
@@ -2276,13 +2379,17 @@ namespace AI2UCustomAI
 
         internal static void RunQueuedClicks()
         {
-            if (_azLater.Count == 0) return;
-            Action[] run = _azLater.ToArray();
-            _azLater.Clear();
+            Action[] run;
+            lock (_azLaterLock)
+            {
+                if (_azLater.Count == 0) return;
+                run = _azLater.ToArray();
+                _azLater.Clear();
+            }
             for (int i = 0; i < run.Length; i++)
             {
                 try { run[i](); }
-                catch (Exception ex) { Plugin.Log.LogError("Voice tab: a queued action failed: " + ex); }
+                catch (Exception ex) { Plugin.Log.LogError("Overlay: a queued action failed: " + ex); }
             }
         }
 
@@ -2499,9 +2606,14 @@ namespace AI2UCustomAI
             hint.wordWrap = true;
             hint.fontSize = 11;
 
+            bool showSecondary = Plugin.CfgShowSecondaryVoices != null && Plugin.CfgShowSecondaryVoices.Value;
             for (int i = 0; i < Voices.Names.Length; i++)
             {
                 string name = Voices.Names[i];
+                if (Voices.IsSecondary(name) && !showSecondary && SavedAzureVoice(name).Length == 0
+                    && !Voices.AzurePitchFor(name).HasValue && !Voices.AzureSpeedFor(name).HasValue
+                    && _azPick != name)
+                    continue;
                 string bufKey = AzVoicePrefix + name;
                 AzureVoiceSpec def = GameTts.DefaultCast(name, name == "MagicCircle" || name == "Ghost", lang);
                 AzRow row = RowFor(name);
@@ -2897,8 +3009,7 @@ namespace AI2UCustomAI
             {
                 if (clip != null)
                 {
-                    AudioSource src = UnityEngine.Object.FindObjectOfType<AudioSource>();
-                    if (src != null) src.PlayOneShot(clip);
+                    HotkeyWatcher.PlayPreviewClip(clip);
                 }
 
                 if (o.Ok)
@@ -2922,21 +3033,141 @@ namespace AI2UCustomAI
             _azBusy = false;
         }
 
-        static void PerCharacterVoices(bool enabled = true)
+        static void PerCharacterVoices(bool isLocal, bool isCustom)
         {
             GUILayout.Space(8f);
-            Header("Voice per character");
+            Header("Voice & tuning per character");
 
             int set = Voices.Configured();
-            PlainNote("  Leave a row empty and she uses the general voice above. "
-                + (set == 0
-                    ? "Nothing set yet, so everyone shares one voice."
-                    : set + " of " + Voices.Names.Length + " have their own."));
+            PlainNote(isCustom
+                ? "  Leave a voice box empty to use the general fallback VoiceId above. Use ▶ to preview or ⋯ to tune Pitch & Speed per character ("
+                    + (set == 0 ? "all inherit general voice" : set + " of " + Voices.Names.Length + " customised") + ")."
+                : "  Local Original uses the built-in offline cast per character. Use ▶ to preview or ⋯ to tune Pitch (-50% to +50%) per character.");
+
+            bool showSecondary = Plugin.CfgShowSecondaryVoices != null && Plugin.CfgShowSecondaryVoices.Value;
+            GUIStyle hint = _stDim;
 
             for (int i = 0; i < Voices.Names.Length; i++)
-                TextRow(VoicePrefix + Voices.Names[i], Voices.Labels[i], 0f, enabled);
+            {
+                string name = Voices.Names[i];
+                ConfigEntry<string> vEntry = Voices.Entry(name);
+                bool hasCustomVoice = vEntry != null && !string.IsNullOrEmpty(vEntry.Value);
+                int? pPct = Voices.PitchFor(name);
+                int? sPct = Voices.SpeedFor(name);
+                if (Voices.IsSecondary(name) && !showSecondary && !hasCustomVoice
+                    && !pPct.HasValue && !sPct.HasValue && _custPick != name)
+                    continue;
 
-            PlainNote("  A voice set here follows that character wherever she appears.");
+                bool expanded = _custPick == name;
+                bool isBusy = _custBusy.Contains(name);
+
+                GUILayout.BeginHorizontal();
+                Label(Voices.Labels[i]);
+                if (isCustom)
+                {
+                    string bufKey = VoicePrefix + name;
+                    string next = TextFieldWithPlaceholder(Get(bufKey), "inherit general voice", 270f, true);
+                    _buf[bufKey] = next;
+                }
+                else
+                {
+                    GameTts.VoiceSpec locSpec = GameTts.GetVoiceSpec(null, name);
+                    GUILayout.Label("cast: " + locSpec.VoiceName, _stDim, GUILayout.Width(270f));
+                }
+
+                if (GUILayout.Button(isBusy ? "..." : "▶", GUILayout.Width(32f)) && !isBusy)
+                    AzLater(delegate { StartCustomCharacterTest(name, isLocal); });
+
+                if (GUILayout.Button(expanded ? "▲" : "⋯", GUILayout.Width(32f)))
+                    AzLater(delegate { _custPick = _custPick == name ? null : name; });
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+
+                if (pPct.HasValue || (isCustom && sPct.HasValue))
+                {
+                    string tuneLine = "      pitch " + (pPct.HasValue ? AzureTts.Percent(pPct.Value) : "default");
+                    if (isCustom && sPct.HasValue)
+                        tuneLine += "   ·   speed " + AzureTts.Percent(sPct.Value);
+                    GUILayout.Label(tuneLine, hint);
+                }
+
+                string cres;
+                if (_custResult.TryGetValue(name, out cres) && !string.IsNullOrEmpty(cres))
+                {
+                    GUIStyle resStyle = new GUIStyle(_stDim);
+                    Color rc;
+                    resStyle.normal.textColor = _custResultColor.TryGetValue(name, out rc) ? rc : Color.white;
+                    GUILayout.Label("      " + cres, resStyle);
+                }
+
+                if (expanded)
+                {
+                    TuningRow("Pitch", Voices.PitchEntry(name), 0, Voices.PitchMin, Voices.PitchMax);
+                    if (isCustom)
+                        TuningRow("Speed", Voices.SpeedEntry(name), 0, Voices.SpeedMin, Voices.SpeedMax);
+                    PlainNote("      Changes save automatically as you move the sliders.");
+                    GUILayout.Space(4f);
+                }
+            }
+
+            PlainNote("  A voice or tuning set here follows that character across every scene.");
+        }
+
+        static void StartCustomCharacterTest(string name, bool isLocal)
+        {
+            MonoBehaviour host = HotkeyWatcher.Host;
+            if (host == null) return;
+            Commit();
+            host.StartCoroutine(CustomCharacterTest(name, isLocal));
+        }
+
+        static IEnumerator CustomCharacterTest(string name, bool isLocal)
+        {
+            _custBusy.Add(name);
+            _custResult[name] = "speaking...";
+            _custResultColor[name] = Color.white;
+
+            AudioClip clip = null;
+            IEnumerator synth = isLocal
+                ? GameTts.SynthesizeLocalOvertone("Hey. This is how I will sound.", delegate (AudioClip c) { clip = c; }, name)
+                : GrokTts.Synthesize("Hey. This is how I will sound.", delegate (AudioClip c) { clip = c; }, name);
+            bool threw = false;
+            while (true)
+            {
+                object cur;
+                try
+                {
+                    if (!synth.MoveNext()) break;
+                    cur = synth.Current;
+                }
+                catch (Exception ex)
+                {
+                    _custResult[name] = "error: " + ex.Message;
+                    _custResultColor[name] = Color.red;
+                    threw = true;
+                    break;
+                }
+                yield return cur;
+            }
+
+            if (!threw)
+            {
+                if (clip != null)
+                {
+                    float pitch = isLocal
+                        ? GameTts.GetVoiceSpec(null, name).Pitch
+                        : Voices.PitchMultiplier(Voices.PitchFor(name));
+                    HotkeyWatcher.PlayPreviewClip(clip, pitch);
+                    _custResult[name] = (isLocal ? "Local" : "Cloud") + ": spoke " + clip.length.ToString("0.0") + "s preview.";
+                    _custResultColor[name] = Color.green;
+                }
+                else
+                {
+                    _custResult[name] = (isLocal ? "Local voice" : GrokTts.FailureLabel()) + " returned no audio.";
+                    _custResultColor[name] = new Color(1f, 0.35f, 0.35f);
+                }
+            }
+            _custBusy.Remove(name);
         }
 
         // The developer cheats. These ship, and everything from here down is
@@ -2968,10 +3199,13 @@ namespace AI2UCustomAI
                 bool on = GUILayout.Toggle(false, "  Enable developer cheats", off);
                 if (on)
                 {
-                    Plugin.CfgCheats.Value = true;
-                    Plugin.CfgShowCheats.Value = true;
-                    Plugin.SaveCfg();
-                    Note("Developer cheats: ON - the section is below.");
+                    AzLater(delegate
+                    {
+                        Plugin.CfgCheats.Value = true;
+                        Plugin.CfgShowCheats.Value = true;
+                        Plugin.SaveCfg();
+                        Note("Developer cheats: ON - the section is below.");
+                    });
                 }
 
                 GUIStyle sub = new GUIStyle(GUI.skin.label);
@@ -2991,8 +3225,11 @@ namespace AI2UCustomAI
 
             if (GUILayout.Button(arrow + "  Developer cheats", s))
             {
-                Plugin.CfgShowCheats.Value = !Plugin.CfgShowCheats.Value;
-                Plugin.SaveCfg();
+                AzLater(delegate
+                {
+                    Plugin.CfgShowCheats.Value = !Plugin.CfgShowCheats.Value;
+                    Plugin.SaveCfg();
+                });
             }
         }
 
@@ -3194,8 +3431,11 @@ namespace AI2UCustomAI
                 if (GUILayout.Button(_itemNamesShown ? "Hide item names" : "Show item names on this level",
                         GUILayout.Width(240f)))
                 {
-                    _itemNamesShown = !_itemNamesShown;
-                    if (_itemNamesShown) _itemNames = Cheats.ItemNames();
+                    AzLater(delegate
+                    {
+                        _itemNamesShown = !_itemNamesShown;
+                        if (_itemNamesShown) _itemNames = Cheats.ItemNames();
+                    });
                 }
                 GUILayout.EndHorizontal();
 
@@ -3353,6 +3593,8 @@ namespace AI2UCustomAI
 
         static void ModelRowWithDropdown()
         {
+            if (LayoutPass) _modelSearchSnap = _modelSearchQuery ?? "";
+
             GUILayout.BeginHorizontal();
             Label("Model");
             string curModel = Get("Model");
@@ -3363,14 +3605,13 @@ namespace AI2UCustomAI
             string fetchLabel = _fetchingModels ? "Fetching..." : "↻ Fetch Models";
             if (GUILayout.Button(fetchLabel, GUILayout.Width(115f), GUILayout.Height(22f)))
             {
-                _modelDropdownOpen = true;
-                FetchModelsAsync();
+                AzLater(delegate { _modelDropdownOpen = true; FetchModelsAsync(); });
             }
 
             string dropLabel = _modelDropdownOpen ? "▲ Close" : (_modelList.Count > 0 ? "▼ Models (" + _modelList.Count + ")" : "▼ Models");
             if (GUILayout.Button(dropLabel, GUILayout.Width(95f), GUILayout.Height(22f)))
             {
-                _modelDropdownOpen = !_modelDropdownOpen;
+                AzLater(delegate { _modelDropdownOpen = !_modelDropdownOpen; });
             }
             GUILayout.EndHorizontal();
 
@@ -3382,11 +3623,11 @@ namespace AI2UCustomAI
                 _modelSearchQuery = TextFieldWithPlaceholder(_modelSearchQuery, "Search...", 320f, true);
                 if (GUILayout.Button("↻ Refresh", GUILayout.Width(80f), GUILayout.Height(22f)))
                 {
-                    FetchModelsAsync();
+                    AzLater(FetchModelsAsync);
                 }
                 if (GUILayout.Button("✕", GUILayout.Width(28f), GUILayout.Height(22f)))
                 {
-                    _modelDropdownOpen = false;
+                    AzLater(delegate { _modelDropdownOpen = false; });
                 }
                 GUILayout.FlexibleSpace();
                 GUILayout.EndHorizontal();
@@ -3410,7 +3651,7 @@ namespace AI2UCustomAI
                     for (int mIdx = 0; mIdx < _modelList.Count; mIdx++)
                     {
                         string mName = _modelList[mIdx];
-                        if (!string.IsNullOrEmpty(_modelSearchQuery) && mName.IndexOf(_modelSearchQuery, StringComparison.OrdinalIgnoreCase) < 0)
+                        if (!string.IsNullOrEmpty(_modelSearchSnap) && mName.IndexOf(_modelSearchSnap, StringComparison.OrdinalIgnoreCase) < 0)
                             continue;
 
                         matched++;
@@ -3425,23 +3666,27 @@ namespace AI2UCustomAI
 
                         if (GUILayout.Button((isSelected ? "✔ " : "   ") + mName, mBtnStyle, GUILayout.Height(22f)))
                         {
-                            _buf["Model"] = mName;
-                            Plugin.CfgModel.Value = mName;
-                            Plugin.SaveCfg();
-                            Note("Selected model: " + mName);
-                            _modelDropdownOpen = false;
-                            if (IsOpenRouterBaseUrl())
+                            string pickedModel = mName;
+                            AzLater(delegate
                             {
-                                _providerList.Clear();
-                                FetchProvidersAsync();
-                            }
+                                _buf["Model"] = pickedModel;
+                                Plugin.CfgModel.Value = pickedModel;
+                                Plugin.SaveCfg();
+                                Note("Selected model: " + pickedModel);
+                                _modelDropdownOpen = false;
+                                if (IsOpenRouterBaseUrl())
+                                {
+                                    _providerList.Clear();
+                                    FetchProvidersAsync();
+                                }
+                            });
                         }
                     }
                     if (matched == 0)
                     {
                         GUIStyle noneStyle = new GUIStyle(GUI.skin.label);
                         noneStyle.normal.textColor = new Color(0.6f, 0.6f, 0.6f);
-                        GUILayout.Label("  No models matching '" + _modelSearchQuery + "'", noneStyle);
+                        GUILayout.Label("  No models matching '" + _modelSearchSnap + "'", noneStyle);
                     }
                     GUILayout.EndScrollView();
                 }
@@ -3451,7 +3696,8 @@ namespace AI2UCustomAI
 
         static void OpenRouterProviderRow()
         {
-            bool isOpenRouter = IsOpenRouterBaseUrl();
+            if (LayoutPass) _openRouterSnap = IsOpenRouterBaseUrl();
+            bool isOpenRouter = _openRouterSnap;
 
             GUILayout.BeginHorizontal();
             bool wasEnabled = GUI.enabled;
@@ -3470,7 +3716,7 @@ namespace AI2UCustomAI
             string provBtnLabel = _fetchingProviders ? "Fetching..." : "↻ Fetch Providers";
             if (GUILayout.Button(provBtnLabel, GUILayout.Width(130f), GUILayout.Height(22f)))
             {
-                FetchProvidersAsync();
+                AzLater(FetchProvidersAsync);
             }
 
             GUI.enabled = wasEnabled;
@@ -3531,10 +3777,14 @@ namespace AI2UCustomAI
 
                 if (GUILayout.Button(pName, badgeStyle, GUILayout.Height(20f)))
                 {
-                    _buf["OpenRouterProvider"] = pName;
-                    Plugin.CfgOpenRouterProvider.Value = pName;
-                    Plugin.SaveCfg();
-                    Note("OpenRouter provider set to: " + pName);
+                    string pickedProv = pName;
+                    AzLater(delegate
+                    {
+                        _buf["OpenRouterProvider"] = pickedProv;
+                        Plugin.CfgOpenRouterProvider.Value = pickedProv;
+                        Plugin.SaveCfg();
+                        Note("OpenRouter provider set to: " + pickedProv);
+                    });
                 }
                 buttonsInRow++;
                 if (buttonsInRow >= 7 && q < listToDisplay.Count - 1)
@@ -3645,7 +3895,7 @@ namespace AI2UCustomAI
             IntRow(key, label, enabled);
         }
 
-        static void Bool(ConfigEntry<bool> cfg, string label, bool enabled = true)
+        static void Bool(ConfigEntry<bool> cfg, string label, bool enabled = true, bool deferLayout = false)
         {
             if (cfg == null) return;
             bool wasEnabled = GUI.enabled;
@@ -3660,9 +3910,22 @@ namespace AI2UCustomAI
             bool after = GUILayout.Toggle(before, "  " + label + BoolDefaultSuffix(cfg));
             if (enabled && after != before)
             {
-                cfg.Value = after;
-                Plugin.SaveCfg();
-                Note(label + (after ? ": on" : ": off"));
+                if (deferLayout)
+                {
+                    bool nextVal = after;
+                    AzLater(delegate
+                    {
+                        cfg.Value = nextVal;
+                        Plugin.SaveCfg();
+                        Note(label + (nextVal ? ": on" : ": off"));
+                    });
+                }
+                else
+                {
+                    cfg.Value = after;
+                    Plugin.SaveCfg();
+                    Note(label + (after ? ": on" : ": off"));
+                }
             }
 
             GUI.enabled = wasEnabled;
@@ -3716,7 +3979,7 @@ namespace AI2UCustomAI
         static readonly string[] IntKeys =
         {
             "MaxTokens", "ReplyWordLimit", "RetriesOnBadJson", "HistoryMaxTokens",
-            "GrokSampleRate"
+            "GrokSampleRate", "RequestTimeoutSeconds"
         };
         static readonly string[] FloatKeys = { "Temperature", "GrokSpeed", "TtsVolume" };
 
@@ -3758,6 +4021,7 @@ namespace AI2UCustomAI
                 case "RetriesOnBadJson": return Plugin.CfgRetries;
                 case "HistoryMaxTokens": return Plugin.CfgHistoryMaxTokens;
                 case "GrokSampleRate": return Plugin.CfgGrokSampleRate;
+                case "RequestTimeoutSeconds": return Plugin.CfgRequestTimeoutSeconds;
             }
             return null;
         }

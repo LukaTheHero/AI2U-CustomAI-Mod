@@ -88,15 +88,23 @@ namespace AI2UCustomAI
 
         private static readonly Dictionary<string, CachedVoice> _voiceCache = new Dictionary<string, CachedVoice>();
 
+        private static readonly object _cacheLock = new object();
+
+        public static bool AzureConfigured
+        {
+            get { return !string.IsNullOrEmpty(AzureTts.EffectiveKey()); }
+        }
+
         public static bool Configured
         {
             get
             {
                 string mode = Plugin.CfgVoiceChoice != null ? Plugin.CfgVoiceChoice.Value : "local";
+                if (string.Equals(mode, "cloud", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(mode, "custom", StringComparison.OrdinalIgnoreCase))
+                    return false;
                 if (string.Equals(mode, "azure", StringComparison.OrdinalIgnoreCase))
-                {
-                    return !string.IsNullOrEmpty(Plugin.CfgGameVoiceKey.Value) || HasStockAzureKey();
-                }
+                    return AzureConfigured;
                 return true;
             }
         }
@@ -164,8 +172,12 @@ namespace AI2UCustomAI
             public float Pitch;
         }
 
-        public static VoiceSpec GetVoiceSpec(int? characterId)
+        public static VoiceSpec GetVoiceSpec(int? characterId, string forceName = null)
         {
+            string who = !string.IsNullOrEmpty(forceName) ? forceName : Voices.BaseNameForId(characterId);
+            int? pitchPct = Voices.PitchFor(who);
+            float pitchMult = Voices.PitchMultiplier(pitchPct);
+
             int langIdx = 1;
             try
             {
@@ -175,74 +187,39 @@ namespace AI2UCustomAI
 
             if (langIdx == 0) // Chinese
             {
-                return new VoiceSpec { VoiceName = "zh-cn-huayan-medium", SpeakerId = 0, Pitch = 1.0f };
+                return new VoiceSpec { VoiceName = "zh-cn-huayan-medium", SpeakerId = 0, Pitch = Mathf.Clamp(1.0f * pitchMult, 0.5f, 1.5f) };
             }
             if (langIdx == 2) // Spanish
             {
-                return new VoiceSpec { VoiceName = "es-es-sharvard-medium", SpeakerId = 0, Pitch = 1.0f };
+                return new VoiceSpec { VoiceName = "es-es-sharvard-medium", SpeakerId = 0, Pitch = Mathf.Clamp(1.0f * pitchMult, 0.5f, 1.5f) };
             }
 
-            int cid = characterId.HasValue ? characterId.Value : 0;
-            switch (cid)
+            VoiceSpec s;
+            if (who == "MagicCircle" || who == "Ghost")
+                s = new VoiceSpec { VoiceName = "en-gb-cori-high", SpeakerId = 1, Pitch = 1.0f };
+            else if (who == "Elysia")
+                s = new VoiceSpec { VoiceName = "en-gb-cori-high", SpeakerId = 0, Pitch = 1.15f };
+            else if (who == "Estelle")
+                s = new VoiceSpec { VoiceName = "en-us-hfc_female-medium", SpeakerId = 0, Pitch = 1.05f };
+            else if (who == "Eiona" || who == "DarkSiren")
+                s = new VoiceSpec { VoiceName = "en-us-amy-medium", SpeakerId = 0, Pitch = 1.0f };
+            else if (who == "Eddie" || who == "IRLGirl" || who == "ParrotGirl")
+                s = new VoiceSpec { VoiceName = "en-us-amy-medium", SpeakerId = 0, Pitch = 1.15f };
+            else
             {
-                case 1:     // Eddie
-                case 10:    // Evie
-                case 11:    // Evie / Rorre
-                case 12:    // Evie
-                case 991:   // Hub Eddie
-                case 9910:  // Hub Evie
-                case 9911:  // Hub Evie
-                case 9912:  // Hub Evie
-                case 9913:  // Hub Evie
-                case 9914:  // Hub Evie
-                case 9915:  // Hub Evie
-                case 9916:  // Hub Evie
-                case 9917:  // Hub Evie
-                case 9918:  // Hub Evie
-                case 9919:  // Hub Evie
-                    return new VoiceSpec { VoiceName = "en-us-amy-medium", SpeakerId = 0, Pitch = 1.15f };
-
-                case 2:     // Elysia
-                case 20:    // Elysia
-                case 21:    // Elysia
-                case 22:    // Elysia
-                case 9921:  // FinalDoorElysia
-                case 9922:  // Hub Elysia
-                    return new VoiceSpec { VoiceName = "en-gb-cori-high", SpeakerId = 0, Pitch = 1.15f };
-
-                case 992:   // MagicCircle
-                case 9920:  // Summon
-                    return new VoiceSpec { VoiceName = "en-gb-cori-high", SpeakerId = 1, Pitch = 1.0f };
-
-                case 3:     // Estelle
-                case 30:    // Estelle
-                case 31:    // Estelle
-                case 32:    // Estelle
-                case 993:   // FinalDoorEstelle
-                case 9930:  // Hub Estelle
-                case 9931:  // Hub Estelle
-                case 9932:  // Hub Estelle
-                    return new VoiceSpec { VoiceName = "en-us-hfc_female-medium", SpeakerId = 0, Pitch = 1.05f };
-
-                case 4:     // Eiona
-                case 994:   // FinalDoorEiona
-                case 9940:  // FinalDoorEiona
-                case 9941:  // FinalDoorEiona
-                case 9949:  // TreasureHunt minigame
-                case 40:    // DarkSiren
-                    return new VoiceSpec { VoiceName = "en-us-amy-medium", SpeakerId = 0, Pitch = 1.0f };
+                s = new VoiceSpec { VoiceName = "en-us-amy-medium", SpeakerId = 0, Pitch = 1.15f };
+                try
+                {
+                    int lvl = GameManager.CurrentLevel;
+                    if (lvl == 2) s = new VoiceSpec { VoiceName = "en-gb-cori-high", SpeakerId = 0, Pitch = 1.15f };
+                    else if (lvl == 3) s = new VoiceSpec { VoiceName = "en-us-hfc_female-medium", SpeakerId = 0, Pitch = 1.05f };
+                    else if (lvl == 4) s = new VoiceSpec { VoiceName = "en-us-amy-medium", SpeakerId = 0, Pitch = 1.0f };
+                }
+                catch (Exception) { }
             }
 
-            try
-            {
-                int lvl = GameManager.CurrentLevel;
-                if (lvl == 2) return new VoiceSpec { VoiceName = "en-gb-cori-high", SpeakerId = 0, Pitch = 1.15f };
-                if (lvl == 3) return new VoiceSpec { VoiceName = "en-us-hfc_female-medium", SpeakerId = 0, Pitch = 1.05f };
-                if (lvl == 4) return new VoiceSpec { VoiceName = "en-us-amy-medium", SpeakerId = 0, Pitch = 1.0f };
-            }
-            catch (Exception) { }
-
-            return new VoiceSpec { VoiceName = "en-us-amy-medium", SpeakerId = 0, Pitch = 1.15f };
+            s.Pitch = Mathf.Clamp(s.Pitch * pitchMult, 0.5f, 1.5f);
+            return s;
         }
 
         public static AzureVoiceSpec GetAzureVoiceSpec(int? characterId)
@@ -370,28 +347,40 @@ namespace AI2UCustomAI
             return pct >= 0 ? "+" + pct + "%" : pct + "%";
         }
 
-        private static CachedVoice GetOrCreateVoice(string voiceName, int speakerId)
+        // Reads Unity TextAsset bytes on main thread and runs native OvertoneLoadVoice
+        // off the UI thread so loading a 60MB model never freezes Unity's render loop.
+        private static CachedVoice TryGetCachedVoice(string voiceName, int speakerId)
         {
             string key = voiceName + ":" + speakerId;
-            lock (_lock)
+            lock (_cacheLock)
             {
                 CachedVoice existing;
                 if (_voiceCache.TryGetValue(key, out existing) && existing.Valid && existing.VoicePtr != IntPtr.Zero)
-                {
                     return existing;
-                }
+            }
+            return null;
+        }
 
-                TextAsset modelAsset = Resources.Load<TextAsset>(voiceName ?? "");
-                TextAsset configAsset = Resources.Load<TextAsset>((voiceName ?? "") + ".config");
+        private static CachedVoice LoadVoiceNative(string voiceName, int speakerId, byte[] configBytes, byte[] modelBytes)
+        {
+            string key = voiceName + ":" + speakerId;
+            lock (_cacheLock)
+            {
+                CachedVoice existing;
+                if (_voiceCache.TryGetValue(key, out existing) && existing.Valid && existing.VoicePtr != IntPtr.Zero)
+                    return existing;
+            }
 
-                if (modelAsset == null || configAsset == null)
+            if (modelBytes == null || configBytes == null) return null;
+
+            lock (_lock)
+            {
+                lock (_cacheLock)
                 {
-                    Plugin.Log.LogError("GameTts: Could not find TextAsset for voice " + voiceName + " in Resources.");
-                    return null;
+                    CachedVoice existing;
+                    if (_voiceCache.TryGetValue(key, out existing) && existing.Valid && existing.VoicePtr != IntPtr.Zero)
+                        return existing;
                 }
-
-                byte[] modelBytes = modelAsset.bytes;
-                byte[] configBytes = configAsset.bytes;
 
                 GCHandle configHandle = GCHandle.Alloc(configBytes, GCHandleType.Pinned);
                 GCHandle modelHandle = GCHandle.Alloc(modelBytes, GCHandleType.Pinned);
@@ -435,27 +424,30 @@ namespace AI2UCustomAI
                     Valid = true
                 };
 
-                _voiceCache[key] = cv;
+                lock (_cacheLock)
+                {
+                    _voiceCache[key] = cv;
+                }
                 Plugin.Log.LogInfo("GameTts: Loaded voice " + voiceName + " (speaker " + speakerId + ") successfully.");
                 return cv;
             }
         }
 
-        public static IEnumerator Synthesize(string text, Action<AudioClip> done)
+        public static IEnumerator Synthesize(string text, Action<AudioClip> done, string forceName = null)
         {
             string mode = Plugin.CfgVoiceChoice != null ? Plugin.CfgVoiceChoice.Value : "local";
             if (string.Equals(mode, "azure", StringComparison.OrdinalIgnoreCase))
             {
-                IEnumerator azCall = SynthesizeAzureCloud(text, done);
+                IEnumerator azCall = SynthesizeAzureCloud(text, done, forceName, !string.IsNullOrEmpty(forceName), null);
                 while (azCall.MoveNext()) yield return azCall.Current;
                 yield break;
             }
 
-            IEnumerator locCall = SynthesizeLocalOvertone(text, done);
+            IEnumerator locCall = SynthesizeLocalOvertone(text, done, forceName);
             while (locCall.MoveNext()) yield return locCall.Current;
         }
 
-        public static IEnumerator SynthesizeLocalOvertone(string text, Action<AudioClip> done)
+        public static IEnumerator SynthesizeLocalOvertone(string text, Action<AudioClip> done, string forceName = null)
         {
             if (string.IsNullOrEmpty(text))
             {
@@ -471,13 +463,22 @@ namespace AI2UCustomAI
             }
 
             int? charId = Identity.CharacterId();
-            VoiceSpec spec = GetVoiceSpec(charId);
-            CachedVoice cv = GetOrCreateVoice(spec.VoiceName, spec.SpeakerId);
-            if (cv == null || cv.VoicePtr == IntPtr.Zero)
+            VoiceSpec spec = GetVoiceSpec(charId, forceName);
+            CachedVoice cv = TryGetCachedVoice(spec.VoiceName, spec.SpeakerId);
+            byte[] modelBytes = null;
+            byte[] configBytes = null;
+            if (cv == null)
             {
-                Plugin.Log.LogError("GameTts: Failed to get voice for " + spec.VoiceName);
-                done(null);
-                yield break;
+                TextAsset modelAsset = Resources.Load<TextAsset>(spec.VoiceName ?? "");
+                TextAsset configAsset = Resources.Load<TextAsset>((spec.VoiceName ?? "") + ".config");
+                if (modelAsset == null || configAsset == null)
+                {
+                    Plugin.Log.LogError("GameTts: Could not find TextAsset for voice " + spec.VoiceName + " in Resources.");
+                    done(null);
+                    yield break;
+                }
+                modelBytes = modelAsset.bytes;
+                configBytes = configAsset.bytes;
             }
 
             float t0 = Time.realtimeSinceStartup;
@@ -488,19 +489,31 @@ namespace AI2UCustomAI
 
             Task synthTask = Task.Run(() =>
             {
+                CachedVoice voice = cv ?? LoadVoiceNative(spec.VoiceName, spec.SpeakerId, configBytes, modelBytes);
+                if (voice == null || voice.VoicePtr == IntPtr.Zero)
+                {
+                    failed = true;
+                    return;
+                }
+
                 lock (_lock)
                 {
-                    if (_ctx == IntPtr.Zero || cv.VoicePtr == IntPtr.Zero)
+                    if (_ctx == IntPtr.Zero || voice.VoicePtr == IntPtr.Zero)
                     {
                         failed = true;
                         return;
                     }
 
                     IntPtr textPtr = IntPtr.Zero;
+                    OvertoneNative.OvertoneResult result = default(OvertoneNative.OvertoneResult);
                     try
                     {
-                        textPtr = Marshal.StringToHGlobalAnsi(text);
-                        OvertoneNative.OvertoneResult result = OvertoneNative.OvertoneText2Audio(_ctx, textPtr, cv.VoicePtr);
+                        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+                        textPtr = Marshal.AllocHGlobal(utf8.Length + 1);
+                        Marshal.Copy(utf8, 0, textPtr, utf8.Length);
+                        Marshal.WriteByte(textPtr, utf8.Length, 0);
+
+                        result = OvertoneNative.OvertoneText2Audio(_ctx, textPtr, voice.VoicePtr);
                         if (result.LengthSamples > 0 && result.Samples != IntPtr.Zero)
                         {
                             channels = result.Channels > 0 ? result.Channels : 1;
@@ -512,7 +525,6 @@ namespace AI2UCustomAI
                             {
                                 samples[i] = shortBuf[i] / 32767f;
                             }
-                            OvertoneNative.OvertoneFreeResult(result);
                         }
                         else
                         {
@@ -526,6 +538,11 @@ namespace AI2UCustomAI
                     }
                     finally
                     {
+                        if (result.Samples != IntPtr.Zero)
+                        {
+                            try { OvertoneNative.OvertoneFreeResult(result); }
+                            catch { }
+                        }
                         if (textPtr != IntPtr.Zero)
                         {
                             Marshal.FreeHGlobal(textPtr);
@@ -546,8 +563,17 @@ namespace AI2UCustomAI
                 yield break;
             }
 
-            AudioClip clip = AudioClip.Create("overtone_" + spec.VoiceName, samples.Length, (int)channels, (int)sampleRate, false);
+            int ch = (int)(channels > 0 ? channels : 1);
+            int frames = samples.Length / ch;
+            if (frames <= 0)
+            {
+                done(null);
+                yield break;
+            }
+
+            AudioClip clip = AudioClip.Create("overtone_" + spec.VoiceName, frames, ch, (int)sampleRate, false);
             clip.SetData(samples, 0);
+            GrokTts.Level(clip);
 
             if (Plugin.CfgLogPayloads != null && Plugin.CfgLogPayloads.Value)
             {
@@ -729,29 +755,35 @@ namespace AI2UCustomAI
                 string ssml = noProsody
                     ? AzureTts.BuildSsml(lang, voice, "+0%", "+0%", style, text)
                     : AzureTts.BuildSsml(lang, voice, pitch, sendRate, style, text);
-                UnityWebRequest req = new UnityWebRequest(AzureTts.TtsUrl(region), "POST");
-                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(ssml));
-                req.downloadHandler = new DownloadHandlerBuffer();
-                req.SetRequestHeader("Content-Type", "application/ssml+xml");
-                // 24 kHz, not 16: Azure's neural voices are built at 24 kHz, and
-                // 16 kHz discards everything above 8 kHz - the breath and
-                // brightness that separate a present voice from a telephone one.
-                req.SetRequestHeader("X-Microsoft-OutputFormat", "audio-24khz-96kbitrate-mono-mp3");
-                req.SetRequestHeader("Ocp-Apim-Subscription-Key", key);
-                req.SetRequestHeader("User-Agent", "AI2UCustomAI");
-                req.timeout = 25;
+                var h = new Dictionary<string, string>
+                {
+                    { "Content-Type", "application/ssml+xml" },
+                    { "X-Microsoft-OutputFormat", "audio-24khz-96kbitrate-mono-mp3" },
+                    { "Ocp-Apim-Subscription-Key", key },
+                    { "User-Agent", "AI2UCustomAI" }
+                };
+                var req = new HttpTransport.RequestOptions
+                {
+                    Method = "POST",
+                    Url = AzureTts.TtsUrl(region),
+                    BodyBytes = Encoding.UTF8.GetBytes(ssml),
+                    ContentType = "application/ssml+xml",
+                    Headers = h,
+                    WantBytes = true,
+                    TimeoutMs = HttpTransport.ConfiguredTimeoutMs(20000, 60000)
+                };
 
-                yield return req.SendWebRequest();
+                HttpTransport.Response resp = null;
+                IEnumerator call = HttpTransport.SendCoroutine(req, delegate (HttpTransport.Response r) { resp = r; });
+                while (call.MoveNext()) yield return call.Current;
 
-                long code = req.responseCode;
-                string err = req.error;
+                long code = resp != null ? resp.StatusCode : 0;
+                string err = resp != null ? resp.Error : "no connection";
                 lastCode = code;
                 lastErr = err;
                 byte[] audio = null;
-                if (req.result == UnityWebRequest.Result.Success && req.downloadHandler != null
-                    && req.downloadHandler.data != null && req.downloadHandler.data.Length > 1024)
-                    audio = req.downloadHandler.data;
-                req.Dispose();
+                if (resp != null && resp.Ok && resp.Bytes != null && resp.Bytes.Length > 64)
+                    audio = resp.Bytes;
 
                 if (audio != null)
                 {
@@ -761,6 +793,7 @@ namespace AI2UCustomAI
 
                     if (clip != null)
                     {
+                        GrokTts.Level(clip);
                         AzureTts.KeyProvenIn(region);
                         o.Ok = true;
                         o.Voice = voice;
@@ -842,7 +875,7 @@ namespace AI2UCustomAI
             // refusal was, or the failure would be silent again.
             if (!o.Ok && o.Problem == null) o.Problem = AzureTts.Explain(lastCode, region, voice, lastErr);
 
-            IEnumerator fb = FallBackToLocal(text, done, test, o);
+            IEnumerator fb = FallBackToLocal(text, done, test, o, forceName);
             while (fb.MoveNext()) yield return fb.Current;
         }
 
@@ -888,7 +921,7 @@ namespace AI2UCustomAI
         // The offline voice, as a LABELLED fallback. It still speaks the line -
         // silence would be worse - but the outcome says Azure did not, and outside
         // a test the player is told once why.
-        static IEnumerator FallBackToLocal(string text, Action<AudioClip> done, bool test, AzureOutcome o)
+        static IEnumerator FallBackToLocal(string text, Action<AudioClip> done, bool test, AzureOutcome o, string forceName = null)
         {
             o.FellBack = true;
             if (o.Problem != null)
@@ -897,7 +930,7 @@ namespace AI2UCustomAI
                 else Plugin.Log.LogWarning("Azure TTS (test): " + o.Problem);
             }
             AzureTts.Publish(o);
-            IEnumerator loc = SynthesizeLocalOvertone(text, done);
+            IEnumerator loc = SynthesizeLocalOvertone(text, done, forceName);
             while (loc.MoveNext()) yield return loc.Current;
         }
 
@@ -910,14 +943,19 @@ namespace AI2UCustomAI
             if (!wrote) { done(null); yield break; }
 
             AudioClip clip = null;
-            using (UnityWebRequest clipReq = UnityWebRequestMultimedia.GetAudioClip("file://" + tmpFile.Replace("\\", "/"), AudioType.MPEG))
+            try
             {
-                yield return clipReq.SendWebRequest();
-                if (clipReq.result == UnityWebRequest.Result.Success)
-                    clip = DownloadHandlerAudioClip.GetContent(clipReq);
+                using (UnityWebRequest clipReq = UnityWebRequestMultimedia.GetAudioClip(new Uri(tmpFile).AbsoluteUri, AudioType.MPEG))
+                {
+                    yield return clipReq.SendWebRequest();
+                    if (clipReq.result == UnityWebRequest.Result.Success)
+                        clip = DownloadHandlerAudioClip.GetContent(clipReq);
+                }
             }
-
-            try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch (Exception) { }
+            finally
+            {
+                try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch (Exception) { }
+            }
             done(clip);
         }
 
@@ -954,9 +992,11 @@ namespace AI2UCustomAI
                 string mode = Plugin.CfgVoiceChoice != null ? Plugin.CfgVoiceChoice.Value : "local";
                 if (string.Equals(mode, "cloud", StringComparison.OrdinalIgnoreCase) || string.Equals(mode, "custom", StringComparison.OrdinalIgnoreCase))
                 {
-                    return Plugin.CfgGrokEnabled != null && Plugin.CfgGrokEnabled.Value && GrokTts.Configured;
+                    if (Plugin.CfgGrokEnabled != null && Plugin.CfgGrokEnabled.Value && GrokTts.Configured)
+                        return true;
+                    return Platform.LocalVoiceAvailable;
                 }
-                return GameTts.Configured;
+                return GameTts.Configured || Platform.LocalVoiceAvailable;
             }
         }
 
@@ -971,33 +1011,70 @@ namespace AI2UCustomAI
             return GameTts.FailureLabel();
         }
 
-        public static IEnumerator Synthesize(string text, Action<AudioClip> done)
+        public static IEnumerator Synthesize(string text, Action<AudioClip> done, string forceName = null)
+        {
+            IEnumerator e = SynthesizeWithPitch(text, delegate (AudioClip c, float p)
+            {
+                if (done != null) done(c);
+            }, forceName);
+            try { while (e.MoveNext()) yield return e.Current; }
+            finally { var d = e as IDisposable; if (d != null) d.Dispose(); }
+        }
+
+        public static IEnumerator SynthesizeWithPitch(string text, Action<AudioClip, float> done, string forceName = null)
         {
             string mode = Plugin.CfgVoiceChoice != null ? Plugin.CfgVoiceChoice.Value : "local";
             if ((string.Equals(mode, "cloud", StringComparison.OrdinalIgnoreCase) || string.Equals(mode, "custom", StringComparison.OrdinalIgnoreCase))
                 && Plugin.CfgGrokEnabled != null && Plugin.CfgGrokEnabled.Value && GrokTts.Configured)
             {
                 AudioClip cloudClip = null;
-                IEnumerator call = GrokTts.Synthesize(text, delegate (AudioClip c) { cloudClip = c; });
-                while (call.MoveNext()) yield return call.Current;
+                IEnumerator call = GrokTts.Synthesize(text, delegate (AudioClip c) { cloudClip = c; }, forceName);
+                try { while (call.MoveNext()) yield return call.Current; }
+                finally { var d = call as IDisposable; if (d != null) d.Dispose(); }
 
                 if (cloudClip != null)
                 {
-                    done(cloudClip);
+                    string who = !string.IsNullOrEmpty(forceName) ? forceName : Voices.CurrentSpeakerName();
+                    float cloudPitch = Voices.PitchMultiplier(Voices.PitchFor(who));
+                    if (done != null) done(cloudClip, cloudPitch);
                     yield break;
                 }
 
                 Plugin.Log.LogWarning("Voice: Custom Cloud TTS failed for this line; falling back to original game voice.");
             }
 
-            if (GameTts.Configured)
+            if (string.Equals(mode, "azure", StringComparison.OrdinalIgnoreCase))
             {
-                IEnumerator call2 = GameTts.Synthesize(text, done);
-                while (call2.MoveNext()) yield return call2.Current;
+                AudioClip azClip = null;
+                AzureOutcome outcome = new AzureOutcome();
+                IEnumerator azCall = GameTts.SynthesizeAzureCloud(text, delegate (AudioClip c) { azClip = c; },
+                    forceName, !string.IsNullOrEmpty(forceName), outcome);
+                try { while (azCall.MoveNext()) yield return azCall.Current; }
+                finally { var d = azCall as IDisposable; if (d != null) d.Dispose(); }
+
+                if (azClip != null)
+                {
+                    float pitch = outcome.Ok ? 1.0f : GameTts.GetVoiceSpec(Identity.CharacterId(), forceName).Pitch;
+                    if (done != null) done(azClip, pitch);
+                    yield break;
+                }
+                if (done != null) done(null, 1.0f);
                 yield break;
             }
 
-            done(null);
+            if (GameTts.EnsureInitialized() || Platform.LocalVoiceAvailable)
+            {
+                AudioClip locClip = null;
+                IEnumerator call2 = GameTts.SynthesizeLocalOvertone(text, delegate (AudioClip c) { locClip = c; }, forceName);
+                try { while (call2.MoveNext()) yield return call2.Current; }
+                finally { var d = call2 as IDisposable; if (d != null) d.Dispose(); }
+
+                float locPitch = GameTts.GetVoiceSpec(Identity.CharacterId(), forceName).Pitch;
+                if (done != null) done(locClip, locPitch);
+                yield break;
+            }
+
+            if (done != null) done(null, 1.0f);
         }
     }
 }

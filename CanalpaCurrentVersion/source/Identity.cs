@@ -90,11 +90,45 @@ namespace AI2UCustomAI
         //
         // ChangeNPC (Communicator.cs:118) assigns currentCharacterID before
         // SendToChatGPT (:141), so the value is already correct when we read it.
+        // Character.MagicCircle = 20 is the sacrificed-toy spirit on the circle.
+        // Character.Ghost = 21 is NPCMasterBehavior_Monster (the L2 hedge-maze ghost),
+        // handled separately by IsMonster() below.
         public static bool IsSummon()
         {
             int? id = CharacterId();
             if (id == null) return false;
-            return id.Value == 20 || id.Value == 21;
+            return id.Value == 20;
+        }
+
+        public static bool IsMonster()
+        {
+            int? id = CharacterId();
+            if (id != null && id.Value == 21) return true;
+            try
+            {
+                Communicator c = Comm();
+                if (c != null)
+                {
+                    object beh = Traverse.Create(c).Field("npcMasterBehavior").GetValue();
+                    if (beh != null && beh.GetType().Name == "NPCMasterBehavior_Monster") return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static string MonsterBlock()
+        {
+            Communicator c = Comm();
+            string npc = c == null ? null : Read(c, "npcName");
+
+            StringBuilder sb = new StringBuilder();
+            sb.Append("### IDENTITY (authoritative)\n");
+            sb.Append("You are NOT the level's main character");
+            if (npc != null) sb.Append(" (you are not ").Append(npc).Append(')');
+            sb.Append(". Do not claim her name, her home, or her memories as your own.\n");
+            sb.Append("Speak strictly from the situation and guidance the game provides for this encounter.\n");
+            return sb.ToString();
         }
 
         // Character.DarkSiren = 40: a speaker whose name field belongs to someone

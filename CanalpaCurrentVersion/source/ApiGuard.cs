@@ -22,23 +22,78 @@
 // those are LLM calls, and blocking them would break login, saves, the store
 // and progression for no benefit.
 using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using ChatGPTUtility;
 using HarmonyLib;
 
 namespace AI2UCustomAI
 {
     internal static class ApiGuard
     {
-        // Unroutable on purpose: a closed port on the loopback interface fails
-        // immediately rather than waiting out a network timeout.
         static readonly Uri Blocked = new Uri("http://127.0.0.1:1/ai2u-blocked-by-mod");
 
         static bool _loggedDialogue;
 
         public static void Install(Harmony h)
         {
-            h.PatchAll(typeof(PlayGuard));
+            // Keep SandboxPlayGuard and FetchAsyncGuard (only invoked during active requests).
+            // PlayGuard (ServerUriBuilder.GetPlayUri) is deliberately NOT patched here because
+            // Communicator.Start -> NPCMasterBehavior.CalculateURL calls it at launch to seed _uri;
+            // rewriting it at launch caused false warnings AND broke vanilla play if the mod
+            // was later disabled mid-scene. Actual outgoing requests are guarded at PostReq below.
             h.PatchAll(typeof(SandboxPlayGuard));
             h.PatchAll(typeof(FetchAsyncGuard));
+
+            try
+            {
+                const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                MethodInfo nonGen = typeof(Requests).GetMethod(
+                    "PostReq",
+                    Flags,
+                    null,
+                    new Type[]
+                    {
+                        typeof(Uri), typeof(string), typeof(Action<string>),
+                        typeof(Action<string, int>), typeof(Action<string>),
+                        typeof(Dictionary<string, string>)
+                    },
+                    null);
+                if (nonGen != null)
+                {
+                    h.Patch(nonGen, prefix: new HarmonyMethod(typeof(ApiGuard), "PostReqPrefix"));
+                }
+                else
+                {
+                    Plugin.Log.LogWarning("ApiGuard: Requests.PostReq (non-generic) overload not found.");
+                }
+
+                MethodInfo genDef = null;
+                foreach (MethodInfo m in typeof(Requests).GetMethods(Flags))
+                {
+                    if (m.Name == "PostReq" && m.IsGenericMethodDefinition && m.GetParameters().Length == 7)
+                    {
+                        genDef = m;
+                        break;
+                    }
+                }
+                if (genDef != null)
+                {
+                    h.Patch(genDef.MakeGenericMethod(typeof(ChatGPTRes)),
+                        prefix: new HarmonyMethod(typeof(ApiGuard), "PostReqPrefix"));
+                    h.Patch(genDef.MakeGenericMethod(typeof(GPTRes)),
+                        prefix: new HarmonyMethod(typeof(ApiGuard), "PostReqPrefix"));
+                }
+                else
+                {
+                    Plugin.Log.LogWarning("ApiGuard: Requests.PostReq<T> generic overload not found.");
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("ApiGuard: request-level fallback guard skipped: " + e.Message);
+            }
         }
 
         static bool BlockDialogue()
@@ -47,26 +102,48 @@ namespace AI2UCustomAI
                 && Plugin.CfgBlockGameAi != null && Plugin.CfgBlockGameAi.Value;
         }
 
+        static bool IsBlockedDialogueUri(Uri uri)
+        {
+            if (uri == null) return false;
+            string p = uri.AbsolutePath ?? "";
+            if (p.IndexOf("/summary/", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (p.IndexOf("/memorize/", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return p.IndexOf("/play/", StringComparison.OrdinalIgnoreCase) >= 0
+                || p.EndsWith("/play", StringComparison.OrdinalIgnoreCase)
+                || p.IndexOf("/sandbox", StringComparison.OrdinalIgnoreCase) >= 0
+                || p.IndexOf("/fetchasync", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static bool PostReqPrefix(Uri uri, Action<string, int> errorCallback, ref IEnumerator __result)
+        {
+            if (!BlockDialogue()) return true;
+            if (!IsBlockedDialogueUri(uri)) return true;
+
+            if (!_loggedDialogue)
+            {
+                _loggedDialogue = true;
+                Plugin.Log.LogWarning("Guard: blocked an AI2U server dialogue fallback request ("
+                    + (uri != null ? uri.AbsolutePath : "?") + ") so vanilla billing stayed off.");
+            }
+            __result = BlockedCoroutine(errorCallback);
+            return false;
+        }
+
+        static IEnumerator BlockedCoroutine(Action<string, int> errorCallback)
+        {
+            yield return null;
+            if (errorCallback != null)
+                errorCallback("Blocked AI2U dialogue server call while Custom AI mod is enabled", 0);
+        }
+
         static void Redirect(ref Uri result, string what)
         {
             result = Blocked;
 
-            // Once per session: reaching here means something bypassed SendPatch,
-            // which is worth knowing about.
             if (_loggedDialogue) return;
             _loggedDialogue = true;
             Plugin.Log.LogWarning("Guard: blocked an AI2U dialogue AI call (" + what
-                + "). The mod normally replaces this before it gets here, so if her replies still "
-                + "work you can ignore this; if they do not, SendToChatGPT was bypassed.");
-        }
-
-        [HarmonyPatch(typeof(ServerUriBuilder), "GetPlayUri")]
-        static class PlayGuard
-        {
-            static void Postfix(ref Uri __result)
-            {
-                if (BlockDialogue()) Redirect(ref __result, "play");
-            }
+                + "). The mod normally replaces this before it gets here.");
         }
 
         [HarmonyPatch(typeof(ServerUriBuilder), "GetSandBoxPlayUri")]

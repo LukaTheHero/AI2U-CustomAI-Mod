@@ -79,6 +79,8 @@ namespace AI2UCustomAI
                 "Her name, her situation and the voice she answers in. The first thing she is told."),
             new Entry("identity_summon", "Who the summon is",
                 "The Magic Circle summon's identity, used only in that scene. Separate from the block above because it is a different character."),
+            new Entry("identity_monster", "Who the entity is",
+                "Boundary block for non-main encounter entities (such as the maze ghost) so they never borrow another character's persona."),
             new Entry("lore",      "Her persona, memories and secrets",
                 "Everything the mod knows about this playthrough: her level, her history with you, what she is hiding."),
             new Entry("contract",  "The engine contract",
@@ -95,8 +97,8 @@ namespace AI2UCustomAI
                 "What she is carrying and the rules for handing something over. READ-ONLY: this is her live inventory, and a pinned copy makes her offer things she is not holding - the game then hands over a blank placeholder, which is worse than refusing.", true),
             new Entry("murder",    "When she may hurt you",
                 "The danger rules. Only present in scenes where she can actually do it. READ-ONLY: it carries her live chase state and the warning-shock field that exists only on Level 3, so a pinned copy can announce a hunt in an ordinary conversation.", true),
-            new Entry("doors",     "The four doors",
-                "The final trial: which door she is and whether she is impersonating someone. READ-ONLY: all four doors speak in one scene, so a single saved copy would be replayed for every door - which is exactly the bug that made all four claim to be the real girl in 5.4.", true),
+            new Entry("doors",     "Locked room trial",
+                "Scene-specific identity rule when multiple speakers share one room. READ-ONLY so each speaker stays honest.", true),
             new Entry("roleplay_actions", "*Actions* in asterisks",
                 "How she reads and writes physical action text."),
             new Entry("roleplay_timeskip", "&Timeskips&",
@@ -157,6 +159,7 @@ namespace AI2UCustomAI
             if (generated == null) return null;
             _live[key] = generated;
             if (scope != null) _scope[key] = scope;
+            if (IsReadOnly(key)) return generated;
 
             string ov;
             if (_over.TryGetValue(StoreKey(key), out ov) && ov != null && ov.Length > 0)
@@ -172,7 +175,7 @@ namespace AI2UCustomAI
         // the player so a per-character edit never looks like a global one.
         internal static string ScopeNote(string key)
         {
-            if (key == "lore" || key == "identity" || key == "identity_summon")
+            if (key == "lore" || key == "identity" || key == "identity_summon" || key == "identity_monster")
                 return "Saved for THIS CHARACTER only - each girl has her own.";
             if (key == "mechanics")
                 return "Saved for THIS LEVEL only - each level has its own.";
@@ -548,9 +551,13 @@ namespace AI2UCustomAI
 
                 if (GUILayout.Button(mark + e.Title, st, GUILayout.Height(24f), GUILayout.Width(252f)))
                 {
-                    _sel = i;
-                    _bufFor = -1;
-                    _confirmRestore = false;
+                    int picked = i;
+                    OverlayMenu.Defer(delegate
+                    {
+                        _sel = picked;
+                        _bufFor = -1;
+                        _confirmRestore = false;
+                    });
                 }
             }
             GUILayout.EndScrollView();
@@ -558,9 +565,12 @@ namespace AI2UCustomAI
             GUILayout.Label("✎ edited   ● active now   ○ not in this scene", GUI.skin.label);
             if (GUILayout.Button("↻ Refresh from game", GUILayout.Height(22f), GUILayout.Width(252f)))
             {
-                CapturePreview(true);
-                _bufFor = -1;
-                Flash("Re-read every block from the save as it stands now.");
+                OverlayMenu.Defer(delegate
+                {
+                    CapturePreview(true);
+                    _bufFor = -1;
+                    Flash("Re-read every block from the save as it stands now.");
+                });
             }
             GUILayout.EndVertical();
 
@@ -641,26 +651,39 @@ namespace AI2UCustomAI
             GUI.enabled = !readOnly && !scopeMissing;
             if (GUILayout.Button("Save this block", GUILayout.Height(26f)))
             {
-                Set(sel.Key, _buf);
-                _bufFor = -1;
-                Flash(IsOverridden(sel.Key)
-                    ? "Saved. She reads your version from the next message on."
-                    : "Cleared - back to the mod's own text for this block.");
+                string keyCopy = sel.Key;
+                string bufCopy = _buf;
+                OverlayMenu.Defer(delegate
+                {
+                    Set(keyCopy, bufCopy);
+                    _bufFor = -1;
+                    Flash(IsOverridden(keyCopy)
+                        ? "Saved. She reads your version from the next message on."
+                        : "Cleared - back to the mod's own text for this block.");
+                });
             }
 
             GUI.enabled = IsOverridden(sel.Key) && !readOnly;
             if (GUILayout.Button("Revert this block", GUILayout.Height(26f)))
             {
-                Revert(sel.Key);
-                _bufFor = -1;
-                Flash("Reverted this block to the mod's default.");
+                string keyCopy = sel.Key;
+                OverlayMenu.Defer(delegate
+                {
+                    Revert(keyCopy);
+                    _bufFor = -1;
+                    Flash("Reverted this block to the mod's default.");
+                });
             }
             GUI.enabled = true;
 
             if (GUILayout.Button("Reload from last sent", GUILayout.Height(26f)))
             {
-                _buf = Live(sel.Key) ?? "";
-                Flash("Loaded the text the mod generated last turn. Not saved yet.");
+                string keyCopy = sel.Key;
+                OverlayMenu.Defer(delegate
+                {
+                    _buf = Live(keyCopy) ?? "";
+                    Flash("Loaded the text the mod generated last turn. Not saved yet.");
+                });
             }
 
             GUILayout.EndHorizontal();
@@ -672,7 +695,7 @@ namespace AI2UCustomAI
             {
                 GUI.enabled = AnyOverrides;
                 if (GUILayout.Button("↺  Restore ALL default prompts", GUILayout.Height(28f)))
-                    _confirmRestore = true;
+                    OverlayMenu.Defer(delegate { _confirmRestore = true; });
                 GUI.enabled = true;
             }
             else
@@ -682,13 +705,16 @@ namespace AI2UCustomAI
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Yes, restore the mod's prompts", GUILayout.Height(28f)))
                 {
-                    RevertAll();
-                    _bufFor = -1;
-                    _confirmRestore = false;
-                    Flash("Every block is back to the mod's own text.");
+                    OverlayMenu.Defer(delegate
+                    {
+                        RevertAll();
+                        _bufFor = -1;
+                        _confirmRestore = false;
+                        Flash("Every block is back to the mod's own text.");
+                    });
                 }
                 if (GUILayout.Button("No, keep my edits", GUILayout.Height(28f)))
-                    _confirmRestore = false;
+                    OverlayMenu.Defer(delegate { _confirmRestore = false; });
                 GUILayout.EndHorizontal();
             }
 
@@ -715,22 +741,20 @@ namespace AI2UCustomAI
             if (_gate == 0)
             {
                 head.normal.textColor = new Color(1f, 0.35f, 0.35f);
-                GUILayout.Label("\u26A0  STOP - THIS TAB CONTAINS HEAVY SPOILERS  \u26A0", head);
+                GUILayout.Label("\u26A0  STOP - THIS TAB CONTAINS SPOILERS & RAW PROMPTS  \u26A0", head);
                 GUILayout.Space(6f);
                 GUILayout.Label(
-                    "Everything the mod tells her is written out in here in plain words: who is "
-                    + "really behind each of the four doors, what she is hiding from you on every "
-                    + "level, how the endings are chosen, when she is allowed to hurt you, and "
-                    + "the secrets she is under instruction never to volunteer.\n\n"
-                    + "If you have not finished the game, reading this tab will spoil it "
-                    + "permanently. There is no way to un-read it.\n\n"
-                    + "Do not continue unless you know ABSOLUTELY what you are doing, and have "
-                    + "the knowledge and the skill to edit and mess with raw model prompts.",
+                    "Everything the mod tells the AI is written out in here in plain words: "
+                    + "character backstories, secrets they are withholding, mechanics, and how "
+                    + "hidden events react.\n\n"
+                    + "If you have not finished the game yet, reading this tab can spoil surprises "
+                    + "permanently.\n\n"
+                    + "Do not continue unless you understand raw LLM prompt engineering.",
                     body);
                 GUILayout.Space(10f);
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("I understand the spoilers. Continue.", GUILayout.Height(30f), GUILayout.Width(330f)))
-                    _gate = 1;
+                    OverlayMenu.Defer(delegate { _gate = 1; });
                 if (GUILayout.Button("Take me back", GUILayout.Height(30f), GUILayout.Width(160f)))
                     OverlayMenu.GoToTab(0);
                 GUILayout.EndHorizontal();
@@ -755,9 +779,9 @@ namespace AI2UCustomAI
                     + "setting somewhere safer:",
                     body);
                 GUILayout.Label(
-                    "     - Trying to make a small local model behave?  Use LOCAL MODEL MODE on "
-                    + "the Model tab. It already replaces these blocks with one short brief "
-                    + "written for exactly that.\n"
+                    "     - Trying to make a small local model behave?  Choose the Compact prompt "
+                    + "profile on the Model tab instead. It builds a focused, engine-synced brief "
+                    + "automatically.\n"
                     + "     - Want her written differently, or the game's systems changed?  The "
                     + "Setup, Voice, Model, She knows and Extra content tabs cover it, safely, "
                     + "with defaults you can return to.\n"
@@ -767,9 +791,9 @@ namespace AI2UCustomAI
                 GUILayout.Space(10f);
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Go back - I will use the normal settings", GUILayout.Height(30f), GUILayout.Width(330f)))
-                { _gate = 0; OverlayMenu.GoToTab(0); }
+                { OverlayMenu.Defer(delegate { _gate = 0; }); OverlayMenu.GoToTab(0); }
                 if (GUILayout.Button("I am that user. Continue.", GUILayout.Height(30f), GUILayout.Width(240f)))
-                    _gate = 2;
+                    OverlayMenu.Defer(delegate { _gate = 2; });
                 GUILayout.EndHorizontal();
                 return;
             }

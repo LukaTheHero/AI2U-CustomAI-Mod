@@ -22,18 +22,16 @@ namespace AI2UCustomAI
     {
         // Deliberately non-greedy: a reply with several actions in it must lose
         // each one separately, not everything between the first and last marker.
-        static readonly Regex Emphasis = new Regex(@"\*\*(.+?)\*\*", RegexOptions.Singleline);
-        // The \S after the marker is what keeps "5 * 3 = 15" spoken as written: an
-        // opening action marker butts straight up against its first word, while a
-        // multiplication sign has a space after it.
-        static readonly Regex Action = new Regex(@"\*(\S[^*]*?)\*", RegexOptions.Singleline);
-
-        // A reply cut off mid-action leaves one unmatched marker with the rest of
-        // the direction trailing after it. Without this the voice reads it out.
-        static readonly Regex Dangling = new Regex(@"\*\S[^*]*$", RegexOptions.Singleline);
-
+        static readonly Regex Triple = new Regex(@"\*{3}(.+?)\*{3}", RegexOptions.Singleline);
+        static readonly Regex Emphasis = new Regex(@"\*\*(?!\*)(.+?)\*\*", RegexOptions.Singleline);
+        // Word-boundary guards keep inline profanity ("f*ck") or math ("2*3") intact
+        // while removing inline *stage directions*.
+        static readonly Regex Action = new Regex(@"(?<!\w)\*(\S[^*]*?)\*(?!\w)", RegexOptions.Singleline);
+        // Unclosed *action at the end of a clipped reply.
+        static readonly Regex Dangling = new Regex(@"(?<!\w)\*\S[^*]*$", RegexOptions.Singleline);
         static readonly Regex Spaces = new Regex(@"\s{2,}");
         static readonly Regex SpaceBeforePunct = new Regex(@"\s+([,.!?;:])");
+        // Empty quotes, standalone dots/dashes, etc. - nothing for TTS to speak.
         static readonly Regex Speakable = new Regex(@"[\p{L}\p{N}]");
 
         // Returns the words worth speaking, or an empty string when the reply was
@@ -42,11 +40,15 @@ namespace AI2UCustomAI
         public static string ForSpeech(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return string.Empty;
-            if (raw.IndexOf('*') < 0) return raw;
 
-            string s = Emphasis.Replace(raw, "$1");
-            s = Action.Replace(s, " ");
-            s = Dangling.Replace(s, " ");
+            string s = raw.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+            if (s.IndexOf('*') >= 0)
+            {
+                s = Triple.Replace(s, "$1");
+                s = Emphasis.Replace(s, "$1");
+                s = Action.Replace(s, " ");
+                s = Dangling.Replace(s, " ");
+            }
 
             s = Spaces.Replace(s, " ");
             s = SpaceBeforePunct.Replace(s, "$1");

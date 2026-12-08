@@ -104,10 +104,21 @@ namespace AI2UCustomAI
         // Not cached. The speaker changes WITHIN a scene in the hub, so a cache
         // keyed on nothing would reintroduce the same bug one conversation later -
         // and this is a field read, not a scene search.
+        static int _behEpoch = -1;
+
         static object Behaviour()
         {
             try
             {
+                if (_behEpoch != Plugin.SessionEpoch)
+                {
+                    _behEpoch = Plugin.SessionEpoch;
+                    _beh = null;
+                    _testPending = false;
+#if CANALPA
+                    _willingEndPending = false;
+#endif
+                }
                 Communicator c = UnityEngine.Object.FindObjectOfType<Communicator>();
                 if (c != null)
                 {
@@ -885,12 +896,20 @@ namespace AI2UCustomAI
                 if (m != null && !m.IsAbstract) found.Add(m);
             }
 
-            Plugin.Log.LogInfo("Murder: watching FinalChaseStart on " + found.Count + " behaviour class(es).");
+            Type aiBt = AccessTools.TypeByName("NPCController_AI_BehaviorTree");
+            if (aiBt != null)
+            {
+                MethodInfo mAi = AccessTools.Method(aiBt, "FinalChaseStartAIAction", Type.EmptyTypes);
+                if (mAi != null) found.Add(mAi);
+            }
+
+            Plugin.Log.LogInfo("Murder: watching FinalChaseStart on " + found.Count + " method(s).");
             return found;
         }
 
         static void Postfix()
         {
+            if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
             try
             {
                 if (Murder.InFinalChase())

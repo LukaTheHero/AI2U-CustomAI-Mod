@@ -9,7 +9,7 @@ the Nexus release remains the canonical build.
 ## Layout
 
 ```
-V5.7/                 the current release, self-contained:
+V6.0/                 the current release, self-contained:
   plugin/             C# source + build.sh
   dist/               release layout (BepInEx/plugins/…)
   installer/          the "easy installer" (Install.bat + PowerShell)
@@ -21,7 +21,7 @@ media/                gallery images used on the Nexus page
 
 **This repository only ever carries the latest version.** Older releases are not
 kept here — when a new version ships, its folder replaces the previous one. Every
-version's release notes stay readable in `V5.7/CHANGES.md`, which holds the full
+version's release notes stay readable in `V6.0/CHANGES.md`, which holds the full
 changelog back to V1, and older builds remain downloadable from the Nexus Files
 tab.
 
@@ -32,7 +32,7 @@ No Visual Studio needed. Each `plugin/build.sh` compiles with the .NET Framework
 copy of the game (edit the paths at the top of the script to match your install).
 
 ```
-cd V5.7/plugin
+cd V6.0/plugin
 ./build.sh --no-install     # compile only
 ./build.sh                  # compile + install to the game copy configured in the script
 ```
@@ -71,6 +71,10 @@ metered servers with modified prompts: your own API key only.
 > team, on my code, with my name upstream of it. **I will find out, I will
 > report you to AlterStaff with everything I have, and I will help them shut
 > you down.** Forks that cross this line get DMCA'd without a warning shot.
+>
+> **⚠️ LEGAL WARNING:** **Any attempts to use this mod (or forks of it) to crack,
+> pirate, bypass, or exploit the game or AlterStaff's servers will be met with
+> legal action to the full extent of my abilities.**
 >
 > Fork anything else. Custom characters, new endpoints, wild experiments — go
 > nuts, that's why this is public. But the developers made something worth

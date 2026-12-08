@@ -76,47 +76,71 @@ namespace AI2UCustomAI
 
         // Cheap enough to call before each request; bails out early once the
         // scene's vocabulary stops changing.
+        static int _lastEpoch = -1;
+
+        static string ActiveBehaviourTypeName(out object activeCtrl)
+        {
+            activeCtrl = null;
+            try
+            {
+                Communicator comm = UnityEngine.Object.FindObjectOfType<Communicator>();
+                if (comm == null) return null;
+                object beh = Field(comm, "npcMasterBehavior");
+                if (beh == null) return null;
+                activeCtrl = Field(beh, "npcController") ?? Field(beh, "sirenNPCController");
+                return beh.GetType().Name;
+            }
+            catch { return null; }
+        }
+
         public static void Refresh()
         {
             try
             {
-                // Which scene the current lists describe. Without this, the two
-                // early returns below left the PREVIOUS level's vocabulary in place
-                // while Discovered stayed true, so the contract confidently
-                // advertised locations from a level the player had already left -
-                // and every one of them is a value the engine discards.
                 string scene = UnityEngine.SceneManagement.SceneManager
                     .GetActiveScene().name;
-                bool sceneChanged = scene != _scene;
+                bool sceneChanged = scene != _scene || Plugin.SessionEpoch != _lastEpoch;
 
                 Type nc = FindType("NPCController");
                 if (nc == null) { if (sceneChanged) Clear(scene); return; }
 
-                UnityEngine.Object[] all = UnityEngine.Object.FindObjectsOfType(nc);
-                if (all == null || all.Length == 0) { if (sceneChanged) Clear(scene); return; }
+                object activeCtrl;
+                ActiveBehaviourTypeName(out activeCtrl);
 
                 List<string> actions = new List<string>();
                 List<string> locations = new List<string>();
                 List<string> faces = new List<string>();
 
-                for (int i = 0; i < all.Length; i++)
+                if (activeCtrl != null)
                 {
-                    ReadActivities(all[i], actions);
-                    ReadLocations(all[i], locations);
-                    ReadFaces(all[i], faces);
+                    ReadActivities(activeCtrl, actions);
+                    ReadLocations(activeCtrl, locations);
+                    ReadFaces(activeCtrl, faces);
+                }
+                else
+                {
+                    UnityEngine.Object[] all = UnityEngine.Object.FindObjectsOfType(nc);
+                    if (all == null || all.Length == 0) { if (sceneChanged) Clear(scene); return; }
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        ReadActivities(all[i], actions);
+                        ReadLocations(all[i], locations);
+                        ReadFaces(all[i], faces);
+                    }
                 }
 
-                // ShowAction special-cases this one instead of looking it up
-                // in m_locationDictionary, so it is always legal.
                 Add(locations, "player_location");
 
                 if (actions.Count == 0) { if (sceneChanged) Clear(scene); return; }
 
-                string sig = actions.Count + "/" + locations.Count + "/" + faces.Count;
+                object activeBehCtrl;
+                string activeBeh = ActiveBehaviourTypeName(out activeBehCtrl) ?? "";
+                string sig = activeBeh + "|" + actions.Count + "/" + locations.Count + "/" + faces.Count;
                 Actions = actions;
                 Locations = locations;
                 Faces = faces;
                 _scene = scene;
+                _lastEpoch = Plugin.SessionEpoch;
 
                 if (sig != _signature)
                 {
@@ -142,6 +166,7 @@ namespace AI2UCustomAI
         static void Clear(string scene)
         {
             _scene = scene;
+            _lastEpoch = Plugin.SessionEpoch;
             if (Actions.Count == 0 && Locations.Count == 0 && Faces.Count == 0) return;
 
             Actions = new List<string>();
@@ -277,9 +302,10 @@ namespace AI2UCustomAI
             // carries the same guard there; the encounter fields moved with it
             // and remain unconditional.)
             bool summon = Identity.IsSummon();
+            bool monster = Identity.IsMonster();
 
             ReplyRules(sb);
-            if (!summon)
+            if (!summon && !monster)
             {
                 ItemRules(sb);
             }
@@ -354,15 +380,11 @@ namespace AI2UCustomAI
         {
             StringBuilder sb = new StringBuilder();
             bool summon = Identity.IsSummon();
+            bool monster = Identity.IsMonster();
 
-            // The vocabulary and the movement rules that quote it. Read off the
-            // live scene by Refresh() and deliberately emptied by Clear() when
-            // the scene changes, so they are the same freeze hazard as the
-            // gates: a pinned list makes her name a location this room does not
-            // have, the transform lookup returns null, and she stands still.
             Vocabulary(sb);
 
-            if (!summon)
+            if (!summon && !monster)
             {
                 Gates(sb);
             }
@@ -549,10 +571,15 @@ namespace AI2UCustomAI
 
         static void Encounters(StringBuilder sb)
         {
+            object dummy;
+            string activeType = ActiveBehaviourTypeName(out dummy);
             bool any = false;
             for (int i = 0; i < AllEncounters.Length; i++)
             {
-                if (!InScene(AllEncounters[i].Type)) continue;
+                bool active = !string.IsNullOrEmpty(activeType)
+                    ? string.Equals(activeType, AllEncounters[i].Type, StringComparison.Ordinal)
+                    : InScene(AllEncounters[i].Type);
+                if (!active) continue;
                 if (!any)
                 {
                     sb.Append("\nThis conversation is a scripted encounter, which adds these fields:\n");
@@ -589,20 +616,20 @@ namespace AI2UCustomAI
         // OOC mode, where the whole point is that what it reports is true.
         struct Gate
         {
-            public int Level; public string Field; public float Trust; public string Unlocks; public string Extra;
-            public Gate(int lv, string f, float t, string u, string x)
-            { Level = lv; Field = f; Trust = t; Unlocks = u; Extra = x; }
+            public int Level; public string SpeakerType; public string Field; public float Trust; public string Unlocks; public string Extra;
+            public Gate(int lv, string spk, string f, float t, string u, string x)
+            { Level = lv; SpeakerType = spk; Field = f; Trust = t; Unlocks = u; Extra = x; }
         }
 
         static readonly Gate[] AllGates =
         {
-            new Gate(1,  "allow_exit_door_open",         10f, "the apartment exit door",
+            new Gate(1,  null, "allow_exit_door_open",         10f, "the apartment exit door",
                      " Also requires at least 11 messages from the player in this conversation."),
-            new Gate(2,  "should_disclose_magic_scroll", 10f, "the magic scroll's location", ""),
-            new Gate(3,  "allow_escape_pod_access",      20f, "the escape pod", ""),
-            new Gate(99, "allow_exit_door_open",         10f, "the exit door (Rorre)",
+            new Gate(2,  null, "should_disclose_magic_scroll", 10f, "the magic scroll's location", ""),
+            new Gate(3,  null, "allow_escape_pod_access",      20f, "the escape pod", ""),
+            new Gate(99, "NPCMasterBehavior_Main_L99_Rorre",   "allow_exit_door_open",     10f, "the exit door (Rorre)",
                      " Also requires at least 11 messages from the player in this conversation."),
-            new Gate(99, "allow_locked_room_access",     40f, "the locked room (Estelle)", ""),
+            new Gate(99, "NPCMasterBehavior_Main_L99_Estelle", "allow_locked_room_access", 40f, "the locked room (Estelle)", ""),
         };
 
         static void Gates(StringBuilder sb)
@@ -611,10 +638,16 @@ namespace AI2UCustomAI
             try { level = GameManager.CurrentLevel; } catch (Exception) { return; }
             if (level < 0) return;
 
+            object dummy;
+            string activeType = ActiveBehaviourTypeName(out dummy);
+
             bool any = false;
             for (int i = 0; i < AllGates.Length; i++)
             {
                 if (AllGates[i].Level != level) continue;
+                if (AllGates[i].SpeakerType != null
+                    && !string.Equals(AllGates[i].SpeakerType, activeType, StringComparison.Ordinal))
+                    continue;
                 if (!any)
                 {
                     sb.Append("\nUnlocks available on this level (booleans, default false):\n");
@@ -625,23 +658,13 @@ namespace AI2UCustomAI
                   .Append(AllGates[i].Trust.ToString("F0")).Append('.').Append(AllGates[i].Extra).Append('\n');
             }
 
-            if (!any) return;
-            sb.Append("- Setting one of these is the ONLY way to actually open it. ");
-            sb.Append("Saying so in npc_reply_to_player does nothing on its own, ");
-            sb.Append("so never describe an unlock you did not set the field for.\n");
+            if (any)
+            {
+                sb.Append("- Setting one of these is the ONLY way to actually open it. ");
+                sb.Append("Saying so in npc_reply_to_player does nothing on its own, ");
+                sb.Append("so never describe an unlock you did not set the field for.\n");
+            }
 
-            // The apartment key has its own gate, and it is not the trust gate.
-            //
-            // NPCMasterBehavior_Main_L1.cs:123 intercepts the reply: below 11
-            // exchanges it sets giving_to_player to null, discards the turn and
-            // asks for a replacement line. The deletion happens AFTER she writes
-            // the reply, so she has no way to notice - she reports handing the key
-            // over, in good faith, and nothing arrives. A second guard at :335-340
-            // suppresses even the "item received" notice.
-            //
-            // Nothing told her this, which put a confident false claim in her mouth
-            // on every early attempt. Vanilla behaviour, so no [MOD] tag - this
-            // describes the game, it does not change it.
             if (level == 1)
             {
                 sb.Append("- The apartment key specifically cannot be handed over during the ");
@@ -649,6 +672,9 @@ namespace AI2UCustomAI
                 sb.Append("The engine silently removes it from the reply, so promising it that ");
                 sb.Append("early is a promise that visibly does not happen. Until then, refuse ");
                 sb.Append("or deflect rather than agreeing.\n");
+                sb.Append("- Your secret room reaction is sharply trust-gated: in the base game, ");
+                sb.Append("the player opening the secret room while trust is at or below 20 immediately ");
+                sb.Append("triggers an extreme hostile reaction.\n");
             }
 
             Withheld(sb, level);

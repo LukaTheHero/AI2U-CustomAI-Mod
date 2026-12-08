@@ -97,6 +97,7 @@ namespace AI2UCustomAI
         internal static bool IsGoogle(string baseUrl)
         {
             if (string.IsNullOrEmpty(baseUrl)) return false;
+            if (baseUrl.IndexOf("/openai", StringComparison.OrdinalIgnoreCase) >= 0) return false;
             return baseUrl.IndexOf("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
@@ -130,6 +131,8 @@ namespace AI2UCustomAI
             if (m.Length == 0) return "gemini-3.6-flash";
             if (m.StartsWith("models/", StringComparison.OrdinalIgnoreCase)) m = m.Substring(7);
             if (m.StartsWith("google/", StringComparison.OrdinalIgnoreCase)) m = m.Substring(7);
+            int colon = m.IndexOf(':');
+            if (colon > 0) m = m.Substring(0, colon);
             return m.Trim();
         }
 
@@ -164,6 +167,55 @@ namespace AI2UCustomAI
         {
             req.SetRequestHeader("Content-Type", "application/json");
             req.SetRequestHeader("x-goog-api-key", (apiKey ?? "").Trim());
+        }
+
+        internal static Dictionary<string, string> HeadersDict(string apiKey)
+        {
+            Dictionary<string, string> d = new Dictionary<string, string>();
+            d["Content-Type"] = "application/json";
+            d["x-goog-api-key"] = (apiKey ?? "").Trim();
+            return d;
+        }
+
+        internal static bool NoteHttpError(string rawJson, string model)
+        {
+            if (string.IsNullOrEmpty(rawJson)) return false;
+            try
+            {
+                JObject g = JObject.Parse(rawJson);
+                JObject err = g["error"] as JObject;
+                if (err == null) return false;
+                string msg = err["message"] != null ? err["message"].ToString() : "";
+                if (msg.IndexOf("only works in thinking mode", StringComparison.OrdinalIgnoreCase) >= 0
+                    || msg.IndexOf("thinking_budget", StringComparison.OrdinalIgnoreCase) >= 0
+                    || msg.IndexOf("thinkingBudget", StringComparison.OrdinalIgnoreCase) >= 0
+                    || msg.IndexOf("thinkingConfig", StringComparison.OrdinalIgnoreCase) >= 0
+                    || msg.IndexOf("thinking is not supported", StringComparison.OrdinalIgnoreCase) >= 0
+                    || msg.IndexOf("Thinking is required", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string id = ModelId(model);
+                    if (_thinkingOnly.Add(id))
+                        Plugin.Log.LogWarning("Google: " + id + " rejected thinkingBudget=0; "
+                            + "switching this model to native thinking configuration.");
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        internal static string ExtractErrorMessage(string rawJson)
+        {
+            if (string.IsNullOrEmpty(rawJson)) return "";
+            try
+            {
+                JObject g = JObject.Parse(rawJson);
+                JObject err = g["error"] as JObject;
+                if (err != null && err["message"] != null)
+                    return Explain(err["message"].ToString());
+            }
+            catch { }
+            return "";
         }
 
         // ---------------------------------------------------------------
@@ -221,7 +273,7 @@ namespace AI2UCustomAI
             if (temp != null) gen["temperature"] = temp;
 
             int asked = 0;
-            JToken mt2 = src["max_tokens"];
+            JToken mt2 = src["max_tokens"] ?? src["max_completion_tokens"];
             if (mt2 != null) { try { asked = (int)mt2; } catch (Exception) { asked = 0; } }
             if (asked <= 0) asked = 512;
             gen["maxOutputTokens"] = asked + THINK_HEADROOM;

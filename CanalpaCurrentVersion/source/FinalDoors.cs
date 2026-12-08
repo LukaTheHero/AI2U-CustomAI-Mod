@@ -156,14 +156,19 @@ namespace AI2UCustomAI
                 self = RosterDescs[idx];
             }
 
-            string line = "FinalDoors: speaking door stage=" + stage + " chosen=" + RosterNames[chosen]
-                + " -> " + (stage == 0 ? "the REAL " + RosterNames[chosen] : "impostor: really " + self);
-            if (line != _reported) { _reported = line; Plugin.Log.LogWarning(line); }
+            string line = "FinalDoors: active door speaker stage=" + stage + " chosen=" + RosterNames[chosen];
+            if (line != _reported)
+            {
+                _reported = line;
+                Plugin.Log.LogInfo(line + (Plugin.CfgLogPayloads != null && Plugin.CfgLogPayloads.Value
+                    ? (" -> " + (stage == 0 ? "real " + RosterNames[chosen] : "impostor: " + self))
+                    : ""));
+            }
 
             string chosenName = RosterNames[chosen];
 
             StringBuilder sb = new StringBuilder();
-            sb.Append("### THE FOUR DOORS (authoritative - the final trial)\n");
+            sb.Append("### WHO YOU ARE - THE FOUR DOORS (authoritative)\n");
             sb.Append("The player chose ").Append(chosenName).Append(" to stay with ");
             sb.Append("forever. Her soul is behind ONE of four doors, and behind the other ");
             sb.Append("three are the other girls, each impersonating ").Append(chosenName);

@@ -17,19 +17,13 @@ using LeastSquares.Overtone;
 
 namespace AI2UCustomAI
 {
-    [BepInPlugin("canak.ai2u.customai", "AI2U Custom AI Endpoint", "5.7.0")]
+    [BepInPlugin("canak.ai2u.customai", "AI2U Custom AI Endpoint", "6.0.0")]
     public class Plugin : BaseUnityPlugin
     {
-        public const string VERSION = "5.7.0";
+        public const string VERSION = "6.0.0";
 
-        // The old URL was a placeholder twice over: the repository did not exist
-        // AND the account name was wrong, so it could never have resolved. It
-        // returned 404 on every launch, and because a failed check left
-        // LatestVersion null, the panel rendered a green "up to date" - claiming
-        // currency it had no way to know. A wrong reassurance is worse than none,
-        // so VersionCheckFailed now exists and the panel reads it.
-        public const string LATEST_VERSION_URL = "https://raw.githubusercontent.com/LukaTheHero/AI2U-CustomAI/main/VERSION.txt";
-        public const string DOWNLOAD_URL = "https://www.nexusmods.com/ai2uwithyoutiltheend/mods/8";
+        public const string LATEST_VERSION_URL = "https://raw.githubusercontent.com/LukaTheHero/AI2U-CustomAI-Mod/main/VERSION.txt";
+        public const string DOWNLOAD_URL = "https://www.nexusmods.com/ai2uwithyoutiltheend/mods/14";
 
         public static ManualLogSource Log;
         public static Plugin Instance;
@@ -40,6 +34,7 @@ namespace AI2UCustomAI
         // Without it the two are indistinguishable and the panel guesses the
         // reassuring one.
         public static bool VersionCheckFailed = false;
+        public static int SessionEpoch = 0;
 
         // Config is an instance member of BaseUnityPlugin; this lets the static
         // patch classes persist settings without carrying a reference around.
@@ -133,17 +128,31 @@ namespace AI2UCustomAI
         public static ConfigEntry<int> CfgCheatsTrustStep;
         public static ConfigEntry<bool> CfgShowCheats;
         public static ConfigEntry<bool> CfgShowStatusStrip;
+        public static ConfigEntry<string> CfgPromptProfile;
+        public static ConfigEntry<string> CfgSystemPlacement;
+        public static ConfigEntry<int> CfgRequestTimeoutSeconds;
+        public static ConfigEntry<bool> CfgAllowSelfSignedHttps;
+        public static ConfigEntry<bool> CfgSyncTextWithVoice;
+        public static ConfigEntry<bool> CfgShowSecondaryVoices;
+        public static ConfigEntry<string> CfgPanelRect;
+        public static ConfigEntry<bool> CfgHideOnboarding;
 
         private void Awake()
         {
             Log = Logger;
             Instance = this;
+            UnityEngine.SceneManagement.SceneManager.sceneLoaded += delegate
+            {
+                SessionEpoch++;
+                Bridge.ResetSession();
+                SpeechDispatch.ResetSession();
+                OverlayMenu.OnSceneLoaded();
+            };
 
             CfgEnabled = Config.Bind("General", "Enabled", true,
                 "Route NPC dialogue to your own OpenAI-compatible endpoint instead of the AI2U game server.");
             CfgActiveProfile = Config.Bind("Profiles", "ActiveProfile", 1,
                 "Currently active configuration profile (1, 2, or 3).");
-            ProfileManager.Init();
             CfgBaseUrl = Config.Bind("Endpoint", "BaseUrl", "https://openrouter.ai/api/v1",
                 "OpenAI-compatible base URL. '/chat/completions' is appended automatically.");
             CfgApiKey = Config.Bind("Endpoint", "ApiKey", "",
@@ -632,6 +641,44 @@ namespace AI2UCustomAI
                 + "you things a first playthrough would otherwise have to infer, so turn it off if "
                 + "you would rather find out by talking to her.");
 
+            CfgPromptProfile = Config.Bind("Sampling", "PromptProfile", "Auto",
+                new ConfigDescription(
+                    "Context packing tier: Auto (Full by default, Compact when LocalModelMode is on), "
+                    + "Full, Balanced, or Compact (for small/local context windows).",
+                    new AcceptableValueList<string>("Auto", "Full", "Balanced", "Compact")));
+
+            CfgSystemPlacement = Config.Bind("Sampling", "SystemPlacement", "Consolidated",
+                new ConfigDescription(
+                    "How system/context instructions are sent: Consolidated merges context blocks cleanly "
+                    + "for maximum local/proxy compatibility; PerSection sends legacy individual system blocks.",
+                    new AcceptableValueList<string>("Consolidated", "PerSection")));
+
+            CfgRequestTimeoutSeconds = Config.Bind("Sampling", "RequestTimeoutSeconds", 45,
+                new ConfigDescription(
+                    "HTTP request timeout in seconds for chat and side AI calls.",
+                    new AcceptableValueRange<int>(10, 180)));
+
+            CfgAllowSelfSignedHttps = Config.Bind("Endpoint", "AllowSelfSignedHttps", false,
+                "Allow self-signed TLS certificates on localhost and private LAN addresses ONLY. "
+                + "Public endpoints always enforce valid TLS certificates.");
+
+            CfgSyncTextWithVoice = Config.Bind("Voice", "SyncTextWithVoice", true,
+                "Wait until cloud/Azure voice audio finishes generating before revealing the subtitle "
+                + "so text and voice start together instead of spoiling lines ahead of speech.");
+
+            CfgShowSecondaryVoices = Config.Bind("Voice", "ShowSecondaryVoices", false,
+                "Show secondary and cameo voice slots alongside the main characters in the Voice tab.");
+
+            CfgPanelRect = Config.Bind("UI", "WindowRect", "",
+                "Saved F9 settings panel position and size (x,y,w,h). Blank uses centered default.");
+
+            CfgHideOnboarding = Config.Bind("UI", "HideQuickStartCard", false,
+                "Hide the quick-start onboarding card inside the F9 panel.");
+
+            // Must run AFTER every Config.Bind and Voices.Bind so Profile 1
+            // never saves an empty JSON object on first launch.
+            ProfileManager.Init();
+
             // Patches install regardless of CfgEnabled so the master toggle can be
             // flipped mid-game. Each patch checks the flag when it actually runs
             // and defers to the original method when the mod is off, which is what
@@ -640,7 +687,7 @@ namespace AI2UCustomAI
             try
             {
                 Harmony h = new Harmony("canak.ai2u.customai");
-                h.PatchAll(typeof(SendPatch));
+                PatchClass(h, typeof(SendPatch));
 
                 // ModUiPatch and ModUiApplyPatch are deliberately NOT patched in.
                 // They grafted the mod's settings onto the game's AI Setup page,
@@ -692,6 +739,7 @@ namespace AI2UCustomAI
                 PatchClass(h, typeof(Unstuck.PushGuardPatch));
                 ApiGuard.Install(h);
                 Extras.Install(h);
+                Lore.Install(h);
                 UnregisteredPatchCheck(
                     typeof(SendPatch),
                     typeof(GrokVoiceDropdownPatch), typeof(VoicePatch), typeof(LocalTtsFix),
@@ -727,9 +775,11 @@ namespace AI2UCustomAI
                     {
                         if (m == null) continue;
                         n++;
+                        System.Reflection.ParameterInfo[] ps = m.GetParameters();
                         pm.Append("\n    ")
                           .Append(m.DeclaringType == null ? "?" : m.DeclaringType.Name)
-                          .Append('.').Append(m.Name);
+                          .Append('.').Append(m.Name)
+                          .Append('(').Append(ps != null ? ps.Length : 0).Append("p)");
                     }
                     Log.LogInfo("Harmony hooked " + n + " method(s):" + pm);
                 }
@@ -790,6 +840,10 @@ namespace AI2UCustomAI
                 // checker that cries wolf on a healthy install has users debugging
                 // the wrong thing; that is precisely what happened.
                 foreach (Type nested in typeof(Extras).GetNestedTypes(
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+                    known.Add(nested);
+
+                foreach (Type nested in typeof(Lore).GetNestedTypes(
                     System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
                     known.Add(nested);
 
@@ -892,8 +946,20 @@ namespace AI2UCustomAI
 
         internal static bool PollMenuKey()
         {
-            if (CfgMenuKey == null || CfgMenuKey.Value == KeyCode.None) return false;
-            return KeyPressed(CfgMenuKey.Value);
+            if (CfgMenuKey != null && CfgMenuKey.Value != KeyCode.None && KeyPressed(CfgMenuKey.Value))
+                return true;
+
+            // Emergency backup shortcut: Alt+M toggles settings if F9 is captured by an overlay.
+            try
+            {
+                bool alt = (_inputMode == 1)
+                    ? (Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt))
+                    : NewInput.IsAltHeld();
+                if (alt && KeyPressed(KeyCode.M))
+                    return true;
+            }
+            catch { }
+            return false;
         }
 
         // Flips the voice on/off. Shared by the F8 hotkey and the Audio-page
@@ -930,16 +996,16 @@ namespace AI2UCustomAI
                 Log.LogInfo("AI Voice toggle moved, but the original game voices are on and "
                     + "keep priority; the cloud provider is only the fallback.");
             }
-            else if (now && string.IsNullOrEmpty(CfgGrokApiKey.Value))
+            else if (now && !GrokTts.Configured)
             {
                 _toast = "AI Voice ON - but no TTS key is set";
-                Log.LogWarning("AI Voice switched on, but GrokTTS/ApiKey is empty; "
+                Log.LogWarning("AI Voice switched on, but GrokTTS/ApiKey is empty for a public endpoint; "
                     + "lines will keep using the local voice.");
             }
             else if (now)
             {
-                _toast = "AI Voice: ON  (" + CfgGrokVoiceId.Value + ") - cloud TTS billing active";
-                Log.LogInfo("AI Voice ON (cloud TTS billing active).");
+                _toast = "AI Voice: ON  (" + CfgGrokVoiceId.Value + ") - custom cloud TTS active";
+                Log.LogInfo("AI Voice ON (custom cloud TTS active).");
             }
             else
             {
@@ -1039,22 +1105,29 @@ namespace AI2UCustomAI
 
         internal static System.Collections.IEnumerator CheckForUpdates()
         {
-            UnityEngine.Networking.UnityWebRequest req = null;
+            HttpTransport.Response resp = null;
+            IEnumerator call = HttpTransport.SendCoroutine(new HttpTransport.RequestOptions
+            {
+                Method = "GET",
+                Url = LATEST_VERSION_URL,
+                ContentType = "",
+                TimeoutMs = 10000
+            }, r => resp = r);
+
+            while (call.MoveNext()) yield return call.Current;
+
             try
             {
-                req = UnityEngine.Networking.UnityWebRequest.Get(LATEST_VERSION_URL);
-                req.timeout = 8;
-                yield return req.SendWebRequest();
-
-                if (req.result != UnityEngine.Networking.UnityWebRequest.Result.Success)
+                if (resp == null || !resp.Ok)
                 {
                     VersionCheckFailed = true;
-                    Log.LogWarning("Version check failed: " + req.error
+                    string err = resp != null && !string.IsNullOrEmpty(resp.Error) ? resp.Error : ("HTTP " + (resp != null ? resp.StatusCode : 0));
+                    Log.LogWarning("Version check failed: " + err
                         + " - the panel will say so rather than claim you are up to date.");
                     yield break;
                 }
 
-                string raw = req.downloadHandler.text;
+                string raw = resp.Text;
                 if (string.IsNullOrEmpty(raw))
                 {
                     VersionCheckFailed = true;
@@ -1064,11 +1137,6 @@ namespace AI2UCustomAI
 
                 string latest = raw.Trim();
 
-                // Compared numerically, not with !=. VERSION.txt carries the latest
-                // RELEASED version, so a development build is legitimately AHEAD of
-                // it - and an inequality test would announce "update available:
-                // 3.1.1" to someone running 3.2.0, which is both wrong and the
-                // opposite of useful.
                 if (IsNewer(latest, VERSION))
                 {
                     LatestVersion = latest;
@@ -1087,7 +1155,6 @@ namespace AI2UCustomAI
             finally
             {
                 VersionCheckDone = true;
-                if (req != null) req.Dispose();
             }
         }
 
@@ -1135,7 +1202,63 @@ namespace AI2UCustomAI
         // own, so it borrows this one to run the test coroutines. This object
         // outlives scene loads, which the game's own components do not, so a test
         // started from the panel cannot be cut short by a level change.
+        static AudioSource _previewSource;
         internal static MonoBehaviour Host { get { return _instance; } }
+
+        internal static void PlayPreviewClip(AudioClip clip, float pitch = 1f)
+        {
+            if (clip == null) return;
+            try
+            {
+                if (_previewSource == null && _instance != null)
+                {
+                    _previewSource = _instance.gameObject.AddComponent<AudioSource>();
+                    _previewSource.playOnAwake = false;
+                    _previewSource.spatialBlend = 0f;
+                    _previewSource.volume = 1f;
+                }
+                if (_previewSource != null)
+                {
+                    try
+                    {
+                        AzureVoiceManager avm = UnityEngine.Object.FindObjectOfType<AzureVoiceManager>();
+                        if (avm != null && avm.VoiceMap != null)
+                        {
+                            foreach (KeyValuePair<Character, AudioSource> kv in avm.VoiceMap)
+                            {
+                                if (kv.Value != null && kv.Value.outputAudioMixerGroup != null)
+                                {
+                                    _previewSource.outputAudioMixerGroup = kv.Value.outputAudioMixerGroup;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    float clampedPitch = Mathf.Clamp(pitch, 0.5f, 1.5f);
+                    float playLen = clip.length / clampedPitch;
+                    _previewSource.Stop();
+                    _previewSource.pitch = clampedPitch;
+                    _previewSource.PlayOneShot(clip);
+                    UnityEngine.Object.Destroy(clip, Math.Max(1f, playLen + 0.5f));
+                    return;
+                }
+
+                AudioSource fallback = UnityEngine.Object.FindObjectOfType<AudioSource>();
+                if (fallback != null)
+                {
+                    float clampedPitch = Mathf.Clamp(pitch, 0.5f, 1.5f);
+                    float playLen = clip.length / clampedPitch;
+                    fallback.pitch = clampedPitch;
+                    fallback.PlayOneShot(clip);
+                    UnityEngine.Object.Destroy(clip, Math.Max(1f, playLen + 0.5f));
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("Preview clip playback error: " + e.Message);
+            }
+        }
 
         internal static void Install()
         {
@@ -1237,42 +1360,36 @@ namespace AI2UCustomAI
                     Plugin.Log.LogInfo("history ceiling raised to " + wantHistory + " tokens");
                 }
 
-                // Appended AFTER the test check, so when the phrase fired it is the
-                // cleaned text that enters the history the model reads - and keeps
-                // reading, since history persists for the session.
-                // Unconditional, because it clears the flag as well as setting it:
-                // an ordinary message after a tagged one has to put her back in
-                // character. Reads the raw text, since the tag is deliberately
-                // left in place for the model to see.
-                Ooc.NotePlayerMessage(message);
+                // Keep _lastUserMsg populated just like stock SendToChatGPT does,
+                // so resendChat rework turns never dereference null.
+                t.Field("_lastUserMsg").SetValue(message);
 
-                // Same discipline, own file: sets the timeskip flag when the turn
-                // carries the marker, clears it when it does not.
-                Roleplay.NotePlayerMessage(message);
+                // Extract raw player sentence when wrapped in {"story_guide":...,"sentence_from_player":...}
+                // so OOC, Roleplay, Consent and Murder never false-trigger on story_guide text.
+                string playerText = Bridge.ExtractPlayerText(message);
 
+                Ooc.NotePlayerMessage(playerText);
+                Roleplay.NotePlayerMessage(playerText);
 #if CANALPA
-                // The half of the consent gate the model cannot reach. Reads the
-                // player's raw text - before any stripping or term resolution - and
-                // is the only source of "they actually said yes". Called on every
-                // turn, not only pending ones, because it also counts the turns and
-                // clears itself on hesitation.
-                Consent.NotePlayerMessage(message);
+                Consent.NotePlayerMessage(playerText);
 #endif
-
-                string outgoing = Murder.NotePlayerMessage(message)
-                    ? Murder.StripPhrase(message)
+                string outgoing = Murder.NotePlayerMessage(playerText)
+                    ? Bridge.StripPhraseFromMessage(message, Murder.StripPhrase(playerText))
                     : message;
 
-                // Before it enters the history, not after: whatever is appended
-                // here is what she re-reads for the rest of the session, so a raw
-                // term name left in place would keep telling her nothing on every
-                // later turn too.
                 outgoing = Lore.ResolveTerms(outgoing);
 
                 chat.AppendMessage(Chat.Speaker.User, outgoing, 0);
-                ChatGPTConversation.isInAsync = true;
-
-                __instance.StartCoroutine(Bridge.Send(__instance, chat.CurrentChat, errorCallback));
+                Bridge.BeginAsync();
+                try
+                {
+                    __instance.StartCoroutine(Bridge.Send(__instance, chat.CurrentChat, errorCallback));
+                }
+                catch
+                {
+                    Bridge.EndAsync();
+                    throw;
+                }
                 return false; // skip the vanilla request to the AI2U server
             }
             catch (Exception e)
@@ -1300,18 +1417,13 @@ namespace AI2UCustomAI
     {
         static bool Prefix(LocalTTSManager __instance, string Text, Character currentCharacterID)
         {
-            // First line, before any early return: every branch below hands the
-            // call back to the game silently, so without this a hook that never
-            // fired is indistinguishable from one that fired and declined.
-            Plugin.Log.LogInfo("TTS: manager hook entered (chars="
-                + (Text == null ? 0 : Text.Length) + ", character=" + currentCharacterID + ").");
-
-            // Installed unconditionally now, so the voice settings can be changed
-            // live. When no voice feature is wanted, hand the call straight
-            // back to the game.
             if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return true;
             if (!Plugin.CfgForceLocalVoice.Value && !Plugin.CfgGrokEnabled.Value
                 && !GameTts.Configured) return true;
+
+            if (Plugin.CfgLogPayloads != null && Plugin.CfgLogPayloads.Value)
+                Plugin.Log.LogInfo("TTS: manager hook entered (chars="
+                    + (Text == null ? 0 : Text.Length) + ", character=" + currentCharacterID + ").");
 
             try
             {
@@ -1549,19 +1661,24 @@ namespace AI2UCustomAI
 
         static IEnumerator SpeakRoutine(TTSPlayer player, string text, AudioSource dest)
         {
-            // The remote voices first when configured - game voices, then the
-            // cloud provider (ModTts owns that order); on any failure fall
-            // through to the on-device voice so a dropped request never leaves
-            // her mute.
+            int gen = SpeechDispatch.CurrentGen;
             if (ModTts.Wanted)
             {
                 AudioClip remote = null;
-                IEnumerator call = ModTts.Synthesize(text, delegate(AudioClip c) { remote = c; });
-                while (call.MoveNext()) yield return call.Current;
+                float remotePitch = 1f;
+                IEnumerator call = ModTts.SynthesizeWithPitch(text, delegate(AudioClip c, float p) { remote = c; remotePitch = p; });
+                try { while (call.MoveNext()) yield return call.Current; }
+                finally { var d = call as IDisposable; if (d != null) d.Dispose(); }
+
+                if (gen != SpeechDispatch.CurrentGen)
+                {
+                    if (remote != null) UnityEngine.Object.Destroy(remote);
+                    yield break;
+                }
 
                 if (remote != null)
                 {
-                    Play(player, dest, remote);
+                    SpeechDispatch.PlayClip(player, dest, remote, 0f, remotePitch);
                     yield break;
                 }
                 Plugin.Log.LogWarning("Remote TTS unavailable for this line; using the local voice.");
@@ -1587,33 +1704,14 @@ namespace AI2UCustomAI
                 yield break;
             }
 
-            Play(player, dest, clip);
-        }
-
-        // Shared by both voices: put the clip on the character's AudioSource and
-        // tell the game when it ends, which is what drives mouth movement and
-        // hands the turn back to the player.
-        static void Play(TTSPlayer player, AudioSource dest, AudioClip clip)
-        {
-            dest.clip = clip;
-            dest.loop = false;
-            dest.volume = 1f;
-            dest.pitch = 1f;
-            dest.Play();
-
-            try
+            if (gen != SpeechDispatch.CurrentGen)
             {
-                AzureVoiceManager avm = Traverse.Create(player).Field("azureVoiceManager").GetValue<AzureVoiceManager>();
-                if (avm != null)
-                    Traverse.Create(avm).Method("SetAudioFinishPlayingEvent", new object[] { clip }).GetValue();
-            }
-            catch (Exception e)
-            {
-                Plugin.Log.LogWarning("TTS: could not hook the audio-finished event: " + e.Message);
+                UnityEngine.Object.Destroy(clip);
+                yield break;
             }
 
-            if (Plugin.CfgLogPayloads.Value)
-                Plugin.Log.LogInfo("TTS: playing " + clip.length.ToString("0.0") + "s on " + dest.name);
+            GrokTts.Level(clip);
+            SpeechDispatch.PlayClip(player, dest, clip, 0f, SpeechDispatch.PlaybackPitch());
         }
     }
 
@@ -1866,7 +1964,7 @@ namespace AI2UCustomAI
                     }
                 }
 
-                __instance.StartCoroutine(CloudRoutine(__instance, spoken, dest));
+                __instance.StartCoroutine(CloudRoutine(__instance, spoken, dest, 0f));
                 return false;
             }
             catch (Exception e)
@@ -1876,11 +1974,25 @@ namespace AI2UCustomAI
             }
         }
 
-        internal static IEnumerator CloudRoutine(Communicator comm, string text, AudioSource dest)
+        internal static IEnumerator CloudRoutine(Communicator comm, string text, AudioSource dest, float delayPlayTime = 0f)
         {
+            int gen = SpeechDispatch.CurrentGen;
             AudioClip clip = null;
-            IEnumerator call = ModTts.Synthesize(text, delegate (AudioClip c) { clip = c; });
-            while (call.MoveNext()) yield return call.Current;
+            float pitch = 1f;
+            bool preAttempted = false;
+
+            if (!SpeechDispatch.TryTakePrebaked(text, out clip, out pitch, out preAttempted) && !preAttempted)
+            {
+                IEnumerator call = ModTts.SynthesizeWithPitch(text, delegate (AudioClip c, float p) { clip = c; pitch = p; });
+                try { while (call.MoveNext()) yield return call.Current; }
+                finally { var d = call as IDisposable; if (d != null) d.Dispose(); }
+
+                if (gen != SpeechDispatch.CurrentGen)
+                {
+                    if (clip != null) UnityEngine.Object.Destroy(clip);
+                    yield break;
+                }
+            }
 
             if (clip == null)
             {
@@ -1889,26 +2001,9 @@ namespace AI2UCustomAI
                 yield break;
             }
 
-            dest.clip = clip;
-            dest.loop = false;
-            dest.volume = 1f;
-            dest.pitch = (ModTts.IsGameVoice && (Plugin.CfgVoiceChoice == null || Plugin.CfgVoiceChoice.Value == "local")) ? GameTts.GetVoiceSpec(Identity.CharacterId()).Pitch : 1f;
-            dest.Play();
-
-            // This is how the game learns the line has audio and how long it
-            // runs for. Without it the dialogue box stops waiting for her.
-            try
-            {
-                AzureVoiceManager avm = Traverse.Create(comm).Field("azureVoiceManager").GetValue<AzureVoiceManager>();
-                if (avm != null)
-                    Traverse.Create(avm).Method("SetAudioFinishPlayingEvent", new object[] { clip }).GetValue();
-            }
-            catch (Exception e)
-            {
-                Plugin.Log.LogWarning("Voice: could not hook the audio-finished event: " + e.Message);
-            }
-
-            Plugin.Log.LogInfo("Voice: spoke " + clip.length.ToString("0.0") + "s on " + dest.name);
+            SpeechDispatch.PlayClip(comm, dest, clip, delayPlayTime, pitch);
+            Plugin.Log.LogInfo("Voice: spoke " + clip.length.ToString("0.0") + "s on " + dest.name
+                + (delayPlayTime > 0.01f ? " (delay " + delayPlayTime.ToString("0.00") + "s)" : ""));
         }
 
         internal static AudioSource VoiceSourceFor(Communicator comm, Character id)
@@ -1943,11 +2038,134 @@ namespace AI2UCustomAI
     {
         static int _turn;
         static int _spokenTurn = -1;
+        static int _speechGen;
+        static int _prebakeEpoch;
+        static string _prebakedText;
+        static AudioClip _prebakedClip;
+        static float _prebakedPitch = 1f;
+        static int _prebakeAttemptEpoch;
+        static string _prebakeAttemptText;
+        static readonly Dictionary<int, AudioClip> _sourceClips = new Dictionary<int, AudioClip>();
 
         // npc_reply_to_player from the most recent reply the mod handed over.
         internal static string LastReply = "";
+        internal static int CurrentGen { get { return _speechGen; } }
 
-        internal static void NewTurn() { _turn++; }
+        internal static void NewTurn()
+        {
+            _turn++;
+            _speechGen++;
+        }
+
+        internal static int BeginPrebake(string spokenText)
+        {
+            ClearPrebaked();
+            _prebakeAttemptEpoch = _prebakeEpoch;
+            _prebakeAttemptText = spokenText;
+            return _prebakeEpoch;
+        }
+
+        internal static void SetPrebaked(int epoch, string spokenText, AudioClip clip, float pitch)
+        {
+            if (epoch != _prebakeEpoch)
+            {
+                if (clip != null) UnityEngine.Object.Destroy(clip);
+                return;
+            }
+            if (_prebakedClip != null && _prebakedClip != clip)
+                try { UnityEngine.Object.Destroy(_prebakedClip); } catch { }
+            _prebakedText = spokenText;
+            _prebakedClip = clip;
+            _prebakedPitch = pitch;
+        }
+
+        internal static bool TryTakePrebaked(string spokenText, out AudioClip clip, out float pitch, out bool attempted)
+        {
+            attempted = (_prebakeAttemptEpoch == _prebakeEpoch)
+                && string.Equals(_prebakeAttemptText, spokenText, StringComparison.Ordinal);
+            if (_prebakedClip != null && string.Equals(_prebakedText, spokenText, StringComparison.Ordinal))
+            {
+                clip = _prebakedClip;
+                pitch = _prebakedPitch;
+                _prebakedClip = null;
+                _prebakedText = null;
+                _prebakeAttemptText = null;
+                return true;
+            }
+            if (attempted)
+            {
+                _prebakeAttemptText = null;
+            }
+            clip = null;
+            pitch = 1f;
+            return false;
+        }
+
+        internal static void ClearPrebaked()
+        {
+            _prebakeEpoch++;
+            if (_prebakedClip != null)
+            {
+                try { UnityEngine.Object.Destroy(_prebakedClip); } catch { }
+                _prebakedClip = null;
+            }
+            _prebakedText = null;
+            _prebakedPitch = 1f;
+            _prebakeAttemptText = null;
+        }
+
+        internal static void ResetSession()
+        {
+            _speechGen++;
+            ClearPrebaked();
+            foreach (AudioClip c in _sourceClips.Values)
+                if (c != null) try { UnityEngine.Object.Destroy(c); } catch { }
+            _sourceClips.Clear();
+        }
+
+        internal static float PlaybackPitch()
+        {
+            if (ModTts.IsGameVoice)
+            {
+                string mode = Plugin.CfgVoiceChoice != null ? Plugin.CfgVoiceChoice.Value : "local";
+                if (string.Equals(mode, "azure", StringComparison.OrdinalIgnoreCase)) return 1f;
+                return GameTts.GetVoiceSpec(Identity.CharacterId()).Pitch;
+            }
+            return Voices.PitchMultiplier(Voices.PitchFor(Voices.CurrentSpeakerName()));
+        }
+
+        internal static void PlayClip(MonoBehaviour host, AudioSource dest, AudioClip clip, float delayPlayTime, float pitch)
+        {
+            if (dest == null || clip == null) return;
+
+            int srcId = dest.GetInstanceID();
+            AudioClip prev;
+            if (_sourceClips.TryGetValue(srcId, out prev) && prev != null && prev != clip)
+            {
+                if (dest.clip == prev) dest.Stop();
+                try { UnityEngine.Object.Destroy(prev); } catch { }
+            }
+            _sourceClips[srcId] = clip;
+
+            dest.Stop();
+            dest.clip = clip;
+            dest.loop = false;
+            dest.volume = 1f;
+            dest.pitch = Mathf.Clamp(pitch, 0.5f, 1.5f);
+            if (delayPlayTime > 0.01f) dest.PlayDelayed(delayPlayTime);
+            else dest.Play();
+
+            try
+            {
+                AzureVoiceManager avm = Traverse.Create(host).Field("azureVoiceManager").GetValue<AzureVoiceManager>();
+                if (avm != null)
+                    Traverse.Create(avm).Method("SetAudioFinishPlayingEvent", new object[] { clip }).GetValue();
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("Voice: could not hook the audio-finished event: " + e.Message);
+            }
+        }
 
         // True for the first caller in a turn, false for every later one.
         internal static bool Claim()
@@ -1957,10 +2175,6 @@ namespace AI2UCustomAI
             return true;
         }
 
-        // Give a claim back, for a caller that claimed the turn and then decided
-        // not to speak it after all. No current caller (the hand-back branch that
-        // needed it was removed with UseGameServerTtsWhenModTtsOff), but the
-        // claim system is incomplete without an undo, so it stays.
         internal static void Release()
         {
             if (_spokenTurn == _turn) _spokenTurn = -1;
@@ -2219,6 +2433,8 @@ namespace AI2UCustomAI
         static void Postfix(object __instance, bool __result, ref bool resendChat)
         {
             if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+            if (resendChat) Feelings.RollbackIfResent();
+            if (!__result || resendChat) SpeechDispatch.ClearPrebaked();
             if (Plugin.CfgLogPayloads == null || !Plugin.CfgLogPayloads.Value) return;
 
             Plugin.Log.LogInfo("Voice: TryParseAIReply on "
@@ -2249,16 +2465,13 @@ namespace AI2UCustomAI
         // jsonVoice is deliberately not taken: it carries the server's rendered
         // audio, the one thing a custom endpoint never sends. Text comes from
         // SpeechDispatch instead.
-        static bool Prefix(Communicator __instance, Character characterId)
+        static bool Prefix(Communicator __instance, Character characterId, float delayPlayTime)
         {
-            // Logged so the three speak paths can be told apart from the log alone.
-            // VoiceRouteProbe runs as a Prefix on the reply handler, so it only
-            // reports which branch it EXPECTS from the flags on entry; this is the
-            // one that proves where control actually went.
-            Plugin.Log.LogInfo("Voice: server-audio hook entered (AzureAISpeak).");
-
             if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return true;
             if (!ModTts.Wanted && !Plugin.CfgForceLocalVoice.Value) return true;
+
+            if (Plugin.CfgLogPayloads != null && Plugin.CfgLogPayloads.Value)
+                Plugin.Log.LogInfo("Voice: server-audio hook entered (AzureAISpeak).");
 
             // Measured on the Steam build: this is the ONLY speak call that runs
             // there - and since the 2026-08-19 game update it is the only speak
@@ -2316,7 +2529,7 @@ namespace AI2UCustomAI
                     return false;
                 }
 
-                __instance.StartCoroutine(CloudSpeakPatch.CloudRoutine(__instance, spoken, dest));
+                __instance.StartCoroutine(CloudSpeakPatch.CloudRoutine(__instance, spoken, dest, delayPlayTime));
             }
             catch (Exception e)
             {
@@ -2512,7 +2725,7 @@ namespace AI2UCustomAI
         // Priority order matters. The live scene is ground truth; the level
         // prompt is a description of it and is sometimes stale or contains
         // unresolved placeholders; the static table is only a safety net.
-        static List<string> AllowedFor(string field)
+        internal static List<string> AllowedFor(string field)
         {
             List<string> live = GameVocab.For(field);
             if (live != null && live.Count > 0) return live;
@@ -2650,8 +2863,10 @@ namespace AI2UCustomAI
 
         static readonly string[] StopAsks =
         {
-            "stop following", "stay here", "stay there", "wait here", "don't follow",
-            "dont follow", "stop there", "stay put", "leave me alone", "go away"
+            "stop following", "stay here", "stay there", "wait here", "wait right here",
+            "stay right there", "don't follow", "dont follow", "do not follow",
+            "quit following", "stop following me", "stop there", "stay put",
+            "leave me alone", "go away"
         };
 
         // Fields can each be individually legal yet still describe an
@@ -2671,9 +2886,17 @@ namespace AI2UCustomAI
             bool targetLegal = target.Length > 0 && places != null && Legal(target, places) != null;
             bool wantsFollow = Asked(history, FollowAsks);
             bool wantsStop = Asked(history, StopAsks);
+            string angry = Str(o, "angry_level");
+            bool hostile = action == "attack_player" || action == "killing"
+                || string.Equals(angry, "furious", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(angry, "extremely furious", StringComparison.OrdinalIgnoreCase);
+            bool explicitRoomWalk = action == "walking" && targetLegal
+                && !string.Equals(target, "player_location", StringComparison.OrdinalIgnoreCase);
 
-            // The player asked for company and the model did not wire it up.
-            if (wantsFollow && !wantsStop && !IsFollow(action)
+            // The player asked for company and the model did not wire it up
+            // (never override affection, combat/fury, or an explicit walk to another room).
+            if (wantsFollow && !wantsStop && !IsFollow(action) && !IsAffection(action)
+                && !hostile && !explicitRoomWalk
                 && actions != null && Legal("following_player", actions) != null)
             {
                 Info("Player asked the character to follow but npc_action was \""
@@ -2792,6 +3015,7 @@ namespace AI2UCustomAI
                 break;
             }
             if (last == null) return false;
+            last = Bridge.ExtractPlayerText(last).ToLowerInvariant();
 
             for (int i = 0; i < phrases.Length; i++)
                 if (last.IndexOf(phrases[i], StringComparison.Ordinal) >= 0) return true;
@@ -2892,7 +3116,8 @@ namespace AI2UCustomAI
 
             double d;
             if (!double.TryParse(raw, System.Globalization.NumberStyles.Any,
-                    System.Globalization.CultureInfo.InvariantCulture, out d))
+                    System.Globalization.CultureInfo.InvariantCulture, out d)
+                || double.IsNaN(d) || double.IsInfinity(d))
                 return null;
 
             string[] scale = field == "angry_level" ? AngryScale : FavorScale;
@@ -2978,259 +3203,481 @@ namespace AI2UCustomAI
 
     public static class Bridge
     {
-        // Warned once, not per request: a word limit the token ceiling cannot fit
-        // truncates the reply mid-JSON, which surfaces as a retry loop or a dropped
-        // line rather than as a long answer. Logging it every turn would bury the
-        // rest of the log, and raising MaxTokens silently would override a number
-        // the player set deliberately.
         static bool _warnedReplyRoom;
+        static int _asyncDepth;
 
-        // image/imageNote carry the game's envision calls - the player's painting
-        // in the art room, or a frame of whatever is on her TV. They ride the
-        // ordinary dialogue path on purpose: vanilla builds those requests from an
-        // empty system message and the picture alone, so she reacted to the image
-        // as a stranger with no name, no history and no persona. Sending them here
-        // instead means the same woman who has been talking to you all round is the
-        // one looking at the picture, and her answer comes back through the same
-        // reaction envelope, so it animates and speaks like any other line.
+        internal static void BeginAsync()
+        {
+            _asyncDepth++;
+            ChatGPTConversation.isInAsync = true;
+        }
+
+        internal static void EndAsync()
+        {
+            if (_asyncDepth > 0) _asyncDepth--;
+            ChatGPTConversation.isInAsync = _asyncDepth > 0;
+        }
+
+        internal static void ResetSession()
+        {
+            _asyncDepth = 0;
+            ChatGPTConversation.isInAsync = false;
+        }
+
+        internal static string ExtractPlayerText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return raw ?? "";
+            string trimmed = raw.TrimStart();
+            if (trimmed.Length == 0 || trimmed[0] != '{') return raw;
+            try
+            {
+                JObject obj = JObject.Parse(trimmed);
+                JToken sfp = obj["sentence_from_player"];
+                if (sfp != null && sfp.Type == JTokenType.String)
+                    return sfp.Value<string>() ?? "";
+            }
+            catch { }
+            return raw;
+        }
+
+        internal static string StripPhraseFromMessage(string raw, string cleanedPlayerText)
+        {
+            if (string.IsNullOrEmpty(raw)) return cleanedPlayerText ?? "";
+            string trimmed = raw.TrimStart();
+            if (trimmed.Length > 0 && trimmed[0] == '{')
+            {
+                try
+                {
+                    JObject obj = JObject.Parse(trimmed);
+                    if (obj["sentence_from_player"] != null)
+                    {
+                        obj["sentence_from_player"] = cleanedPlayerText ?? "";
+                        return obj.ToString(Formatting.None);
+                    }
+                }
+                catch { }
+            }
+            return cleanedPlayerText ?? raw;
+        }
+
+        internal static bool IsLikelyLocalEndpoint()
+        {
+            string b = Plugin.CfgBaseUrl != null ? Plugin.CfgBaseUrl.Value : "";
+            if (string.IsNullOrEmpty(b)) return false;
+            try
+            {
+                Uri u = new Uri(b.Trim());
+                return HttpTransport.IsPrivateOrLanHost(u.Host);
+            }
+            catch { return false; }
+        }
+
+        internal static bool NeedsMaxCompletionTokens(string baseUrl, string model)
+        {
+            if (string.IsNullOrEmpty(model)) return false;
+            if (Google.IsGoogle(baseUrl)) return false;
+            if (!string.IsNullOrEmpty(baseUrl)
+                && baseUrl.IndexOf("openrouter", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+
+            string m = model.Trim().ToLowerInvariant();
+            int slash = m.LastIndexOf('/');
+            if (slash >= 0) m = m.Substring(slash + 1);
+            return m == "o1" || m.StartsWith("o1-")
+                || m == "o3" || m.StartsWith("o3-")
+                || m == "o4" || m.StartsWith("o4-")
+                || m == "gpt-5" || m.StartsWith("gpt-5-") || m.StartsWith("gpt-5.");
+        }
+
+        internal static Dictionary<string, string> BuildAuthHeaders()
+        {
+            Dictionary<string, string> h = new Dictionary<string, string>();
+            h["Content-Type"] = "application/json";
+            string key = Plugin.CfgApiKey != null ? (Plugin.CfgApiKey.Value ?? "").Trim() : "";
+            if (key.Length > 0)
+                h["Authorization"] = "Bearer " + key;
+            h["HTTP-Referer"] = "https://github.com/LukaTheHero/AI2U-CustomAI-Mod";
+            h["X-Title"] = "AI2U Custom AI";
+            return h;
+        }
+
+        static string StripThinking(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            string s = Regex.Replace(text, @"<(think|reasoning|thought)\b[^>]*>[\s\S]*?</\1>", "", RegexOptions.IgnoreCase);
+            Match mOpen = Regex.Match(s, @"<(think|reasoning|thought)\b[^>]*>", RegexOptions.IgnoreCase);
+            if (mOpen.Success)
+            {
+                int firstBrace = s.IndexOf('{');
+                // Only strip an unclosed reasoning block if it precedes the JSON payload.
+                if (firstBrace < 0 || mOpen.Index < firstBrace)
+                {
+                    int braceAfter = s.IndexOf('{', mOpen.Index);
+                    if (braceAfter > mOpen.Index) s = s.Substring(0, mOpen.Index) + s.Substring(braceAfter);
+                    else s = s.Substring(0, mOpen.Index);
+                }
+            }
+            return s.Trim();
+        }
+
+        static float ParseRetryDelaySeconds(HttpTransport.Response resp, int attempt)
+        {
+            if (resp != null && !string.IsNullOrEmpty(resp.RetryAfter))
+            {
+                float parsed;
+                if (float.TryParse(resp.RetryAfter, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out parsed) && parsed > 0f)
+                {
+                    return Mathf.Clamp(parsed, 0.5f, 15f);
+                }
+            }
+            return Mathf.Min(8f, (float)Math.Pow(2, attempt - 1));
+        }
+
+        static string ExtractHttpError(HttpTransport.Response resp, bool isGoogle)
+        {
+            if (resp == null) return "no response";
+            string raw = resp.Text ?? "";
+            if (isGoogle)
+            {
+                string gm = Google.ExtractErrorMessage(raw);
+                if (!string.IsNullOrEmpty(gm)) return "HTTP " + resp.StatusCode + ": " + gm;
+            }
+            if (!string.IsNullOrEmpty(raw))
+            {
+                try
+                {
+                    JObject eo = JObject.Parse(raw);
+                    JToken err = eo["error"];
+                    if (err != null && err.Type != JTokenType.Null)
+                    {
+                        if (err.Type == JTokenType.Object && err["message"] != null)
+                        {
+                            string m = err["message"].ToString();
+                            JToken meta = err["metadata"];
+                            if (meta != null && meta["raw"] != null)
+                                m += " (" + Trim(meta["raw"].ToString(), 200) + ")";
+                            return "HTTP " + resp.StatusCode + ": " + m;
+                        }
+                        return "HTTP " + resp.StatusCode + ": " + err.ToString();
+                    }
+                }
+                catch { }
+                return "HTTP " + resp.StatusCode + " | " + Trim(raw, 400);
+            }
+            return (resp.StatusCode > 0 ? "HTTP " + resp.StatusCode + " " : "") + (resp.Error ?? "request failed");
+        }
+
+        static void PingCommunicatorTimers(Communicator comm)
+        {
+            if (comm == null) return;
+            try
+            {
+                Traverse tc = Traverse.Create(comm);
+                tc.Field("noReplyTimer").SetValue(0f);
+                tc.Field("waitingServerTimer").SetValue(0f);
+            }
+            catch { }
+        }
+
         public static IEnumerator Send(ChatGPTConversation conv, List<TextMessage> history, Action<string, int> errorCallback,
             string image = null, string imageNote = null)
         {
-            // Re-read the scene every turn: locations are populated per level,
-            // and the cast can change, so a cached list goes stale on a
-            // level transition.
-            //
-            // Deliberately UNCONDITIONAL. This used to sit behind
-            // CfgClampValues, which quietly made a debug switch delete the whole
-            // engine contract: Refresh() is the only writer of Actions, and the
-            // contract was at the time the sole carrier of the progression
-            // gates, the encounter fields and the reply-text rules.
-            //
-            // (5.5 split that string in two. The gates, the encounter fields and
-            // the live vocabulary now come from GameVocab.LiveContract(), which
-            // the prompt editor deliberately cannot reach - for exactly the
-            // reason recorded below. Refresh() still feeds both halves, so this
-            // call is no less load-bearing than it was.) So "turn this off to see what the model
-            // emits raw" also removed the Dark Siren win condition, every door
-            // unlock, and the warning that a square bracket voids the reply and
-            // starts a permanent hunt on the second offence - all silently.
-            //
-            // CfgClampValues now gates only the repair pass (Schema.Clamp and
-            // Coherence), which is what its description actually promises.
-            GameVocab.Refresh();
+            int startEpoch = Plugin.SessionEpoch;
+            bool released = false;
+            Action release = () => { if (!released) { released = true; EndAsync(); } };
 
-            string url = CombineUrl(Plugin.CfgBaseUrl.Value, "chat/completions");
-            string body = BuildRequest(history, image, imageNote);
-
-            // Google speaks a different schema, so the request just built is
-            // rebuilt into it. JSON mode is forced on this path rather than
-            // following CfgJsonMode: every dialogue reply is JSON by contract,
-            // and on gemini-3.8-flash the JSON mime is additionally the thing
-            // that makes the thinking budget take effect at all.
-            if (Google.Active) body = Google.Body(body, true);
-
-            if (Plugin.CfgLogPayloads.Value)
-                Plugin.Log.LogInfo("--> " + url + "\n" + Trim(body, 4000));
-
-            int attempts = Plugin.CfgRetries.Value + 1;
-            string lastError = "unknown error";
-
-            for (int attempt = 1; attempt <= attempts; attempt++)
+            try
             {
-                UnityWebRequest req = new UnityWebRequest(url, "POST");
-                byte[] payload = Encoding.UTF8.GetBytes(body);
-                req.uploadHandler = new UploadHandlerRaw(payload);
-                req.downloadHandler = new DownloadHandlerBuffer();
-                Auth(req);
+                GameVocab.Refresh();
 
-                yield return req.SendWebRequest();
+                string url = CombineUrl(Plugin.CfgBaseUrl.Value, "chat/completions");
+                bool isGoogle = Google.IsGoogle(Plugin.CfgBaseUrl.Value);
+                Communicator comm = UnityEngine.Object.FindObjectOfType<Communicator>();
 
-                if (req.result != UnityWebRequest.Result.Success)
-                {
-                    lastError = req.error + " | " + Safe(req.downloadHandler);
-                    Plugin.Log.LogError("HTTP failure (attempt " + attempt + "/" + attempts + "): " + lastError);
-                    req.Dispose();
-                    continue;
-                }
-
-                string raw = req.downloadHandler.text;
-                req.Dispose();
+                string openAiBody = BuildRequest(history, image, imageNote);
+                string body = isGoogle ? Google.Body(openAiBody, true) : openAiBody;
 
                 if (Plugin.CfgLogPayloads.Value)
-                    Plugin.Log.LogInfo("<-- " + Trim(raw, 4000));
+                    Plugin.Log.LogInfo("--> " + url + "\n" + Trim(body, 4000));
 
-                // Back into the OpenAI shape before anything below reads it,
-                // so the parser, the repair pass and the token accounting never
-                // learn that this turn came from Google.
-                if (Google.Active) raw = Google.Normalize(raw, Plugin.CfgModel.Value);
+                int attempts = Math.Max(1, (Plugin.CfgRetries != null ? Plugin.CfgRetries.Value : 2) + 1);
+                string lastError = "unknown error";
+                bool thinkingFallbackUsed = false;
+                bool paramAdaptUsed = false;
 
-                string content = null;
-                int completionTokens = 0;
-                int totalTokens = 0;
-                try
+                for (int attempt = 1; attempt <= attempts; attempt++)
                 {
-                    JObject o = JObject.Parse(raw);
-                    JToken err = o["error"];
-                    if (err != null)
+                    if (isGoogle) body = Google.Body(openAiBody, true);
+
+                    HttpTransport.Response resp = null;
+                    IEnumerator net = HttpTransport.SendCoroutine(new HttpTransport.RequestOptions
                     {
-                        lastError = err.ToString();
-                        Plugin.Log.LogError("Endpoint returned an error: " + Trim(lastError, 1000));
+                        Method = "POST",
+                        Url = url,
+                        BodyBytes = Encoding.UTF8.GetBytes(body),
+                        ContentType = "application/json",
+                        Headers = isGoogle
+                            ? Google.HeadersDict(Plugin.CfgApiKey.Value)
+                            : BuildAuthHeaders(),
+                        TimeoutMs = HttpTransport.ConfiguredTimeoutMs()
+                    }, r => resp = r);
+
+                    while (net.MoveNext())
+                    {
+                        PingCommunicatorTimers(comm);
+                        yield return net.Current;
+                    }
+
+                    if (resp == null || !resp.Ok)
+                    {
+                        int code = resp != null ? resp.StatusCode : 0;
+                        string errRaw = resp != null ? (resp.Text ?? "") : "";
+
+                        // Google 4xx thinkingBudget rejection: flip model to native thinking & retry immediately.
+                        if (isGoogle && !thinkingFallbackUsed && Google.NoteHttpError(errRaw, Plugin.CfgModel.Value))
+                        {
+                            thinkingFallbackUsed = true;
+                            attempt--;
+                            continue;
+                        }
+
+                        // OpenAI 400 max_completion_tokens / temperature mismatch adaptive retry.
+                        if (!isGoogle && !paramAdaptUsed && code == 400 && errRaw.Length > 0
+                            && (errRaw.IndexOf("max_completion_tokens", StringComparison.OrdinalIgnoreCase) >= 0
+                                || errRaw.IndexOf("Unsupported value: 'temperature'", StringComparison.OrdinalIgnoreCase) >= 0
+                                || errRaw.IndexOf("does not support", StringComparison.OrdinalIgnoreCase) >= 0))
+                        {
+                            paramAdaptUsed = true;
+                            try
+                            {
+                                JObject fix = JObject.Parse(openAiBody);
+                                if (errRaw.IndexOf("max_completion_tokens", StringComparison.OrdinalIgnoreCase) >= 0 && fix["max_tokens"] != null)
+                                {
+                                    fix["max_completion_tokens"] = fix["max_tokens"];
+                                    fix.Remove("max_tokens");
+                                }
+                                if (errRaw.IndexOf("temperature", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    fix.Remove("temperature");
+                                openAiBody = fix.ToString(Formatting.None);
+                                body = openAiBody;
+                                attempt--;
+                                Plugin.Log.LogInfo("Adapted OpenAI parameters for model compatibility; retrying.");
+                                continue;
+                            }
+                            catch { }
+                        }
+
+                        lastError = ExtractHttpError(resp, isGoogle);
+                        Plugin.Log.LogError("HTTP failure (attempt " + attempt + "/" + attempts + "): " + lastError);
+
+                        // Do not burn retries on permanent client auth/billing/bad-URL errors.
+                        if (code == 401 || code == 402 || code == 403 || code == 404)
+                            break;
+
+                        if (attempt < attempts && (code == 429 || code >= 500 || code == 0))
+                        {
+                            float delay = ParseRetryDelaySeconds(resp, attempt);
+                            Plugin.Log.LogInfo("Waiting " + delay.ToString("0.0") + "s before retry...");
+                            yield return new WaitForSecondsRealtime(delay);
+                        }
                         continue;
                     }
-                    content = (string)o["choices"][0]["message"]["content"];
-                    JToken usage = o["usage"];
-                    if (usage != null)
+
+                    string raw = resp.Text ?? "";
+                    if (Plugin.CfgLogPayloads.Value)
+                        Plugin.Log.LogInfo("<-- " + Trim(raw, 4000));
+
+                    if (isGoogle) raw = Google.Normalize(raw, Plugin.CfgModel.Value);
+
+                    string content = null;
+                    int completionTokens = 0;
+                    int totalTokens = 0;
+                    bool shouldRetryOnError = true;
+                    try
                     {
-                        if (usage["completion_tokens"] != null) completionTokens = (int)usage["completion_tokens"];
-                        if (usage["total_tokens"] != null) totalTokens = (int)usage["total_tokens"];
+                        JObject o = JObject.Parse(raw);
+                        JToken err = o["error"];
+                        if (err != null && err.Type != JTokenType.Null)
+                        {
+                            lastError = err.ToString();
+                            Plugin.Log.LogError("Endpoint returned an error: " + Trim(lastError, 1000));
+                            if (lastError.IndexOf("SAFETY", StringComparison.OrdinalIgnoreCase) >= 0
+                                || lastError.IndexOf("API_KEY_INVALID", StringComparison.OrdinalIgnoreCase) >= 0)
+                                shouldRetryOnError = false;
+                            if (!shouldRetryOnError) break;
+                            continue;
+                        }
+                        JArray choices = o["choices"] as JArray;
+                        if (choices == null || choices.Count == 0 || choices[0]["message"] == null)
+                        {
+                            lastError = "endpoint returned no choices";
+                            Plugin.Log.LogWarning(lastError);
+                            continue;
+                        }
+                        JToken contentTok = choices[0]["message"]["content"];
+                        content = contentTok != null && contentTok.Type != JTokenType.Null ? contentTok.ToString() : null;
+                        JToken usage = o["usage"];
+                        if (usage != null && usage.Type == JTokenType.Object)
+                        {
+                            if (usage["completion_tokens"] != null && usage["completion_tokens"].Type != JTokenType.Null)
+                                completionTokens = (int)usage["completion_tokens"];
+                            if (usage["total_tokens"] != null && usage["total_tokens"].Type != JTokenType.Null)
+                                totalTokens = (int)usage["total_tokens"];
 
-                        int promptTokens = usage["prompt_tokens"] != null ? (int)usage["prompt_tokens"] : 0;
-                        double cost = usage["cost"] != null ? (double)usage["cost"] : 0.0;
-                        Session.Requests++;
-                        Session.Cost += cost;
-                        Plugin.Log.LogInfo(string.Format(
-                            "billing: prompt={0} completion={1} cost=${2:F6} | session: {3} calls ${4:F4}",
-                            promptTokens, completionTokens, cost, Session.Requests, Session.Cost));
+                            int promptTokens = usage["prompt_tokens"] != null && usage["prompt_tokens"].Type != JTokenType.Null ? (int)usage["prompt_tokens"] : 0;
+                            double cost = usage["cost"] != null && usage["cost"].Type != JTokenType.Null ? (double)usage["cost"] : 0.0;
+                            Session.Requests++;
+                            Session.Cost += cost;
+                            Plugin.Log.LogInfo(string.Format(
+                                "billing: prompt={0} completion={1} cost=${2:F6} | session: {3} calls ${4:F4}",
+                                promptTokens, completionTokens, cost, Session.Requests, Session.Cost));
+                        }
                     }
-                }
-                catch (Exception e)
-                {
-                    lastError = "could not read the response envelope: " + e.Message;
-                    Plugin.Log.LogError(lastError);
-                    continue;
-                }
+                    catch (Exception e)
+                    {
+                        lastError = "could not read the response envelope: " + e.Message;
+                        Plugin.Log.LogError(lastError);
+                        continue;
+                    }
 
-                JObject reactions = ExtractReactions(content);
-                if (reactions == null)
-                {
-                    lastError = "model did not return usable NPC JSON";
-                    Plugin.Log.LogWarning("Attempt " + attempt + "/" + attempts + ": " + lastError
-                        + ". Raw content: " + Trim(content, 600));
-                    continue;
-                }
+                    JObject reactions = ExtractReactions(content);
+                    if (reactions == null)
+                    {
+                        lastError = "model did not return usable NPC JSON";
+                        Plugin.Log.LogWarning("Attempt " + attempt + "/" + attempts + ": " + lastError
+                            + ". Raw content: " + Trim(content, 600));
+                        continue;
+                    }
 
-                if (Plugin.CfgClampValues.Value)
-                {
-                    Schema.Clamp(reactions);
-                    Schema.Coherence(reactions, history);
-                }
+                    if (Plugin.CfgClampValues.Value)
+                    {
+                        Schema.Clamp(reactions);
+                        Schema.Coherence(reactions, history);
+                    }
 
-                // Deliberately before the line swaps below. Those replace her
-                // spoken line with an ending's final words, which are a scripted
-                // beat rather than conversation - cutting one off to satisfy a
-                // chattiness cap would damage the moment the cap was never aimed
-                // at. Not gated on CfgClampValues either: that switch is for
-                // debugging what a model emits raw, and it once swallowed a whole
-                // feature by being read as a general on/off.
-                Schema.LimitReply(reactions);
+                    Schema.LimitReply(reactions);
 
-                // Both after clamping, so angry_level is already a legal value, and
-                // before the envelope, so the swapped line is what the game and
-                // SpeechDispatch both see. Each strips its own helper fields.
 #if CANALPA
-                // BEFORE Murder.Apply, not after. Its willing ending is handed to
-                // Murder as a request rather than started here, so that Murder can
-                // swap her line for npc_final_words the way it does for every other
-                // route into the chase. Run in the other order the request would
-                // arrive one turn late and she would say something ordinary over
-                // the top of the ending.
-                //
-                // Also before the envelope reaches the game, because these fields
-                // are the mod's own invention and the engine has no idea what they
-                // mean. Apply acts on them and then strips them either way.
-                Canalpa.Apply(reactions);
+                    Canalpa.Apply(reactions);
 #endif
+                    // Feelings updates patience/mood BEFORE Murder predicts chase triggers.
+                    Feelings.Apply(reactions);
+                    Murder.Apply(reactions);
+                    Items.Repair(reactions);
+                    AzureTts.NoteMood(reactions);
+                    Unstuck.Observe();
 
-                Murder.Apply(reactions);
+                    int? speaker = Identity.CharacterId();
+                    if (speaker.HasValue) reactions["character"] = speaker.Value;
 
-                // Last, and still before the envelope. It arms the trust
-                // multiplier that the game's own UpdateTrustLevel consumes when it
-                // reads favorability_change out of this same payload, so arming it
-                // any later would miss the turn it belongs to. Strips its fields
-                // whether or not either toggle is on.
-                Feelings.Apply(reactions);
+                    JObject envelope = new JObject();
+                    envelope["npc_reactions"] = reactions;
+                    envelope["completion"] = completionTokens;
+                    envelope["total"] = totalTokens;
 
-                // Not part of Clamp: an unlisted item name is legal here and
-                // becomes an IsAiGift item, so this repairs only what the engine
-                // would have discarded without a word - chiefly names over its
-                // 20-character limit.
-                Items.Repair(reactions);
+                    string final = envelope.ToString(Formatting.None);
+                    if (Plugin.CfgLogPayloads.Value)
+                        Plugin.Log.LogInfo("==> handing to game: " + Trim(final, 2000));
 
-                // Her expression and anger for this reply, for the Azure voice to
-                // speak the line in. Recorded here because this is the reply that
-                // is about to be spoken.
-                AzureTts.NoteMood(reactions);
+                    if (startEpoch != Plugin.SessionEpoch || conv == null)
+                    {
+                        release();
+                        yield break;
+                    }
 
-                // Before the envelope reaches the game on purpose: if her
-                // decision loop is found parked (the hill freeze - see
-                // Unstuck.cs), the tree is rebuilt HERE, and the reply being
-                // delivered right after this line is what primes the fresh
-                // tree with her next action. Observing after delivery would
-                // waste the very turn that proved she was stuck.
-                Unstuck.Observe();
+                    SpeechDispatch.Remember(final);
 
-                // Echo the speaker the game already believes in. Communicator
-                // assigns this straight back into currentCharacterID without
-                // validating it, and the enum has no zero member, so leaving it
-                // out resolves to an undefined character - which misfiles this
-                // NPC's chat history and can throw on the voice lookup. Set here
-                // rather than asked of the model, because the game knows the
-                // answer and the model would only guess it.
-                int? speaker = Identity.CharacterId();
-                if (speaker.HasValue) reactions["character"] = speaker.Value;
+                    if (Plugin.CfgSyncTextWithVoice != null && Plugin.CfgSyncTextWithVoice.Value && ModTts.Wanted)
+                    {
+                        string preSpoken = SpeechDispatch.LastReply;
+                        if (Plugin.CfgSpeakActions == null || !Plugin.CfgSpeakActions.Value)
+                            preSpoken = SpeechText.ForSpeech(preSpoken);
 
-                JObject envelope = new JObject();
-                envelope["npc_reactions"] = reactions;
-                envelope["completion"] = completionTokens;
-                envelope["total"] = totalTokens;
+                        if (!string.IsNullOrEmpty(preSpoken))
+                        {
+                            int pbEpoch = SpeechDispatch.BeginPrebake(preSpoken);
+                            AudioClip preClip = null;
+                            float prePitch = 1f;
+                            IEnumerator preCall = ModTts.SynthesizeWithPitch(preSpoken, delegate (AudioClip c, float p)
+                            {
+                                preClip = c;
+                                prePitch = p;
+                            });
+                            try
+                            {
+                                while (preCall.MoveNext())
+                                {
+                                    if (startEpoch != Plugin.SessionEpoch)
+                                    {
+                                        SpeechDispatch.ClearPrebaked();
+                                        release();
+                                        yield break;
+                                    }
+                                    PingCommunicatorTimers(comm);
+                                    yield return preCall.Current;
+                                }
+                            }
+                            finally
+                            {
+                                var d = preCall as IDisposable;
+                                if (d != null) d.Dispose();
+                            }
+                            if (startEpoch != Plugin.SessionEpoch)
+                            {
+                                if (preClip != null) UnityEngine.Object.Destroy(preClip);
+                                SpeechDispatch.ClearPrebaked();
+                                release();
+                                yield break;
+                            }
+                            if (preClip != null)
+                                SpeechDispatch.SetPrebaked(pbEpoch, preSpoken, preClip, prePitch);
+                        }
+                    }
 
-                string final = envelope.ToString(Formatting.None);
-                if (Plugin.CfgLogPayloads.Value)
-                    Plugin.Log.LogInfo("==> handing to game: " + Trim(final, 2000));
+                    if (startEpoch != Plugin.SessionEpoch || conv == null)
+                    {
+                        SpeechDispatch.ClearPrebaked();
+                        release();
+                        yield break;
+                    }
 
-                // The Steam build speaks through AzureAISpeak, which is handed the
-                // server's speechResult - a field a custom endpoint never sends.
-                // Kept here so that path has real text to say.
-                SpeechDispatch.Remember(final);
+                    release();
+                    Traverse.Create(conv).Method("ResolveChatGPTAzure", new object[] { final }).GetValue();
+                    yield break;
+                }
 
-                ChatGPTConversation.isInAsync = false;
-                Traverse.Create(conv).Method("ResolveChatGPTAzure", new object[] { final }).GetValue();
-                yield break;
+                release();
+                SpeechDispatch.ClearPrebaked();
+                Plugin.Log.LogError("Giving up after " + attempts + " attempt(s): " + Trim(lastError, 500));
+                if (startEpoch == Plugin.SessionEpoch && errorCallback != null)
+                    errorCallback(lastError, 0);
             }
-
-            ChatGPTConversation.isInAsync = false;
-            Plugin.Log.LogError("Giving up after " + attempts + " attempt(s): " + Trim(lastError, 500));
-            if (errorCallback != null)
-                errorCallback(lastError, 0);
+            finally
+            {
+                release();
+            }
         }
 
-        // One plain completion against the user's endpoint, for callers that want
-        // text back rather than the NPC reaction envelope.
-        //
-        // Extras.cs uses this for the game's three auxiliary AI calls (summary,
-        // envision, memorize). Those are not dialogue: none of them wants the
-        // reaction schema, the clamping pass, the murder/feelings hooks or the
-        // speech dispatch, and two of them are not even parsed as JSON by the
-        // game. So this shares the transport, the retry loop and the billing
-        // accounting with Send and deliberately shares nothing else.
-        //
-        // `done` is handed null when every attempt failed, so the caller can fall
-        // back rather than feed the game a half-formed reply.
         public static IEnumerator Ask(JArray messages, int maxTokens, bool jsonOnly, Action<string> done)
         {
-            string url = CombineUrl(Plugin.CfgBaseUrl.Value, "chat/completions");
+            string baseUrl = Plugin.CfgBaseUrl.Value;
+            string url = CombineUrl(baseUrl, "chat/completions");
+            bool isGoogle = Google.IsGoogle(baseUrl);
 
             JObject root = new JObject();
             root["model"] = Plugin.CfgModel.Value;
             root["messages"] = messages;
-            root["temperature"] = Plugin.CfgTemperature.Value;
-            root["max_tokens"] = maxTokens;
+            if (NeedsMaxCompletionTokens(baseUrl, Plugin.CfgModel.Value))
+            {
+                root["max_completion_tokens"] = Math.Max(maxTokens, 512);
+            }
+            else
+            {
+                root["temperature"] = Plugin.CfgTemperature.Value;
+                root["max_tokens"] = maxTokens;
+            }
 
-            // Same reason as the dialogue path: a reasoning model otherwise spends
-            // the whole budget thinking and returns an empty content string.
-            // OpenRouter only - see IsOpenRouterEndpoint. Everywhere else the
-            // reasoning models either hide their thinking already or expose a
-            // differently-named control, and an unknown field is a 400.
             if (Plugin.CfgHideReasoning.Value && IsOpenRouterEndpoint())
             {
                 JObject reasoning = new JObject();
@@ -3244,9 +3691,6 @@ namespace AI2UCustomAI
                 root["response_format"] = rf;
             }
 
-            // Also OpenRouter-only. This was the one unconditional extension
-            // field left: the dialogue path already asked for usage inside
-            // ApplyOpenRouterParams, but the side calls asked every provider.
             if (IsOpenRouterEndpoint())
             {
                 JObject usageOpt = new JObject();
@@ -3254,53 +3698,75 @@ namespace AI2UCustomAI
                 root["usage"] = usageOpt;
             }
 
-            string body = root.ToString(Formatting.None);
-            if (Google.Active) body = Google.Body(body, jsonOnly);
+            string openAiBody = root.ToString(Formatting.None);
+            string body = isGoogle ? Google.Body(openAiBody, jsonOnly) : openAiBody;
             if (Plugin.CfgLogPayloads.Value)
                 Plugin.Log.LogInfo("--> " + url + "\n" + Trim(body, 4000));
 
-            int attempts = Plugin.CfgRetries.Value + 1;
+            int attempts = Math.Max(1, (Plugin.CfgRetries != null ? Plugin.CfgRetries.Value : 2) + 1);
+            bool thinkingFallbackUsed = false;
 
             for (int attempt = 1; attempt <= attempts; attempt++)
             {
-                UnityWebRequest req = new UnityWebRequest(url, "POST");
-                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));
-                req.downloadHandler = new DownloadHandlerBuffer();
-                Auth(req);
+                if (isGoogle) body = Google.Body(openAiBody, jsonOnly);
 
-                yield return req.SendWebRequest();
-
-                if (req.result != UnityWebRequest.Result.Success)
+                HttpTransport.Response resp = null;
+                IEnumerator net = HttpTransport.SendCoroutine(new HttpTransport.RequestOptions
                 {
+                    Method = "POST",
+                    Url = url,
+                    BodyBytes = Encoding.UTF8.GetBytes(body),
+                    ContentType = "application/json",
+                    Headers = isGoogle
+                        ? Google.HeadersDict(Plugin.CfgApiKey.Value)
+                        : BuildAuthHeaders(),
+                    TimeoutMs = HttpTransport.ConfiguredTimeoutMs()
+                }, r => resp = r);
+
+                while (net.MoveNext()) yield return net.Current;
+
+                if (resp == null || !resp.Ok)
+                {
+                    int code = resp != null ? resp.StatusCode : 0;
+                    string errRaw = resp != null ? (resp.Text ?? "") : "";
+                    if (isGoogle && !thinkingFallbackUsed && Google.NoteHttpError(errRaw, Plugin.CfgModel.Value))
+                    {
+                        thinkingFallbackUsed = true;
+                        attempt--;
+                        continue;
+                    }
                     Plugin.Log.LogError("Extras HTTP failure (attempt " + attempt + "/" + attempts
-                        + "): " + req.error + " | " + Safe(req.downloadHandler));
-                    req.Dispose();
+                        + "): " + ExtractHttpError(resp, isGoogle));
+                    if (code == 401 || code == 402 || code == 403 || code == 404) break;
+                    if (attempt < attempts && (code == 429 || code >= 500 || code == 0))
+                        yield return new WaitForSecondsRealtime(ParseRetryDelaySeconds(resp, attempt));
                     continue;
                 }
 
-                string raw = req.downloadHandler.text;
-                req.Dispose();
-
+                string raw = resp.Text ?? "";
                 if (Plugin.CfgLogPayloads.Value)
                     Plugin.Log.LogInfo("<-- " + Trim(raw, 4000));
 
-                if (Google.Active) raw = Google.Normalize(raw, Plugin.CfgModel.Value);
+                if (isGoogle) raw = Google.Normalize(raw, Plugin.CfgModel.Value);
 
                 string content = null;
                 try
                 {
                     JObject o = JObject.Parse(raw);
-                    if (o["error"] != null)
+                    if (o["error"] != null && o["error"].Type != JTokenType.Null)
                     {
                         Plugin.Log.LogError("Extras endpoint error: " + Trim(o["error"].ToString(), 1000));
                         continue;
                     }
-                    content = (string)o["choices"][0]["message"]["content"];
+                    JToken ct = o["choices"] != null && ((JArray)o["choices"]).Count > 0
+                        ? o["choices"][0]["message"]["content"]
+                        : null;
+                    content = ct != null && ct.Type != JTokenType.Null ? ct.ToString() : null;
 
                     JToken usage = o["usage"];
-                    if (usage != null)
+                    if (usage != null && usage.Type == JTokenType.Object)
                     {
-                        double cost = usage["cost"] != null ? (double)usage["cost"] : 0.0;
+                        double cost = usage["cost"] != null && usage["cost"].Type != JTokenType.Null ? (double)usage["cost"] : 0.0;
                         Session.Requests++;
                         Session.Cost += cost;
                     }
@@ -3311,6 +3777,7 @@ namespace AI2UCustomAI
                     continue;
                 }
 
+                content = StripThinking(content);
                 if (string.IsNullOrEmpty(content)) continue;
 
                 if (done != null) done(content.Trim());
@@ -3328,13 +3795,92 @@ namespace AI2UCustomAI
             return BuildCompactLocalPrompt(false);
         }
 
+        internal static string EffectivePromptProfile()
+        {
+            string p = Plugin.CfgPromptProfile != null ? (Plugin.CfgPromptProfile.Value ?? "Auto") : "Auto";
+            if (string.Equals(p, "Compact", StringComparison.OrdinalIgnoreCase)) return "Compact";
+            if (string.Equals(p, "Balanced", StringComparison.OrdinalIgnoreCase)) return "Balanced";
+            if (string.Equals(p, "Full", StringComparison.OrdinalIgnoreCase)) return "Full";
+            return (Plugin.CfgLocalModelMode != null && Plugin.CfgLocalModelMode.Value) ? "Compact" : "Full";
+        }
+
+        static string CsvAllowed(string field, string fallbackCsv)
+        {
+            List<string> list = Schema.AllowedFor(field);
+            if (list == null || list.Count == 0) return fallbackCsv;
+            return string.Join(", ", list.ToArray());
+        }
+
+        static bool IsRepetitionLoop(List<TextMessage> history)
+        {
+            if (history == null || history.Count < 4) return false;
+            List<string> prev = new List<string>();
+            for (int i = history.Count - 1; i >= 0 && prev.Count < 3; i--)
+            {
+                TextMessage m = history[i];
+                if (m == null || string.IsNullOrEmpty(m.content)) continue;
+                if (NormalizeRole(m.role) != "assistant") continue;
+
+                string txt = m.content.Trim();
+                if (txt.StartsWith("{"))
+                {
+                    try
+                    {
+                        JObject o = JObject.Parse(txt);
+                        if (o["npc_reactions"] != null && o["npc_reactions"]["npc_reply_to_player"] != null)
+                            txt = o["npc_reactions"]["npc_reply_to_player"].ToString();
+                        else if (o["npc_reply_to_player"] != null)
+                            txt = o["npc_reply_to_player"].ToString();
+                    }
+                    catch { }
+                }
+                txt = Regex.Replace(txt, @"\*[^*]*\*", " ");
+                txt = Regex.Replace(txt.ToLowerInvariant(), @"[^a-z0-9\s]", " ");
+                txt = Regex.Replace(txt, @"\s+", " ").Trim();
+                if (txt.Length >= 8) prev.Add(txt);
+            }
+            if (prev.Count < 2) return false;
+            if (prev[0] == prev[1]) return true;
+            if (prev.Count >= 3 && prev[0] == prev[2]) return true;
+            return TrigramJaccard(prev[0], prev[1]) >= 0.72f;
+        }
+
+        static float TrigramJaccard(string a, string b)
+        {
+            string[] wa = a.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] wb = b.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (wa.Length < 4 || wb.Length < 4) return a == b ? 1f : 0f;
+
+            HashSet<string> sa = new HashSet<string>();
+            for (int i = 0; i <= wa.Length - 3; i++)
+                sa.Add(wa[i] + " " + wa[i + 1] + " " + wa[i + 2]);
+
+            HashSet<string> sb = new HashSet<string>();
+            for (int i = 0; i <= wb.Length - 3; i++)
+                sb.Add(wb[i] + " " + wb[i + 1] + " " + wb[i + 2]);
+
+            if (sa.Count == 0 || sb.Count == 0) return 0f;
+            int inter = 0;
+            foreach (string g in sa) if (sb.Contains(g)) inter++;
+            int union = sa.Count + sb.Count - inter;
+            return union <= 0 ? 0f : (float)inter / union;
+        }
+
         static string BuildCompactLocalPrompt(bool summon)
         {
             StringBuilder sb = new StringBuilder();
 
             if (summon)
             {
-                sb.AppendLine("You are a spirit summoned from a magic circle. Answer the player's question briefly and directly.");
+                sb.AppendLine("You are a spirit summoned from a magic circle. Answer briefly and directly.");
+            }
+            else if (Identity.IsMonster())
+            {
+                sb.AppendLine("You are an encounter entity, NOT the level's main character.");
+            }
+            else if (Identity.NameFieldBelongsToSomeoneElse() || FinalDoors.Block() != null || Lore.PersonName() == null)
+            {
+                sb.AppendLine("Follow your role and scene identity instructions strictly in character.");
             }
             else
             {
@@ -3349,21 +3895,32 @@ namespace AI2UCustomAI
                 if (string.IsNullOrEmpty(npc)) npc = "the character";
                 if (string.IsNullOrEmpty(player)) player = "the player";
 
-                sb.AppendLine("You are " + npc + ", talking to " + player + ".");
-                sb.AppendLine("Stay in character. React naturally and directly to the conversation.");
+                sb.AppendLine("You are " + npc + ", talking to " + player + ". Stay strictly in character.");
+                string bio = Bios.Block(true);
+                if (!string.IsNullOrEmpty(bio)) sb.AppendLine(bio.Trim());
             }
 
             sb.AppendLine();
-            sb.AppendLine("Output MUST be a single raw JSON object matching this schema:");
+            sb.AppendLine("Output MUST be a single raw JSON object with these fields:");
             sb.AppendLine("{");
-            sb.AppendLine("  \"npc_reply_to_player\": \"Spoken dialogue response\",");
+            sb.AppendLine("  \"npc_reply_to_player\": \"Spoken dialogue line\",");
             sb.AppendLine("  \"npc_action\": \"other\",");
+            sb.AppendLine("  \"npc_target_location\": \"\",");
+            sb.AppendLine("  \"npc_body_animation\": \"\",");
             sb.AppendLine("  \"npc_face_expression\": \"neutral\",");
+            sb.AppendLine("  \"angry_level\": \"chill\",");
+            sb.AppendLine("  \"favorability_change\": \"neutral\",");
             sb.AppendLine("  \"giving_to_player\": \"\"");
             sb.AppendLine("}");
-            sb.AppendLine("Allowed npc_action: other, follow_player, stop_following, walk_away, attack_player");
-            sb.AppendLine("Allowed npc_face_expression: neutral, smile, angry, sad, surprise, shy, scared, disgust");
-            sb.AppendLine("Rules: Only output the raw JSON object. No markdown fences. No meta-commentary.");
+            sb.AppendLine("Allowed npc_action: " + CsvAllowed("npc_action", "other, standing, walking, following_player, following_player_closely, sitting"));
+            string locs = CsvAllowed("npc_target_location", "");
+            if (!string.IsNullOrEmpty(locs)) sb.AppendLine("Allowed npc_target_location (empty unless walking): " + locs);
+            string bodyAnims = CsvAllowed("npc_body_animation", "");
+            if (!string.IsNullOrEmpty(bodyAnims)) sb.AppendLine("Allowed npc_body_animation: " + bodyAnims);
+            sb.AppendLine("Allowed npc_face_expression: " + CsvAllowed("npc_face_expression", "neutral, happy, angry, sad, surprised, shy, frightened, disgusted"));
+            sb.AppendLine("Allowed angry_level: " + CsvAllowed("angry_level", "chill, annoyed, furious, extremely furious"));
+            sb.AppendLine("Allowed favorability_change: " + CsvAllowed("favorability_change", "very negative, negative, neutral, positive, very positive"));
+            sb.AppendLine("Rules: Raw JSON only, no markdown fences, copy exact allowed tokens.");
 
             return sb.ToString().Trim();
         }
@@ -3371,50 +3928,92 @@ namespace AI2UCustomAI
         static string BuildRequest(List<TextMessage> history, string image = null, string imageNote = null)
         {
             bool summon = Identity.IsSummon();
-            if (summon) Plugin.Log.LogInfo("[summon] magic circle / ghost: persona blocks suppressed");
+            bool monster = Identity.IsMonster();
+            bool suppressMainPersona = summon || monster;
+            if (summon) Plugin.Log.LogInfo("[summon] magic circle: main persona blocks suppressed");
+            else if (monster) Plugin.Log.LogInfo("[monster] hedge-maze entity: main persona blocks suppressed");
 
-            bool localOpt = Plugin.CfgLocalModelMode != null && Plugin.CfgLocalModelMode.Value;
-            if (localOpt)
+            string tier = EffectivePromptProfile();
+            bool isCompact = tier == "Compact";
+            bool isBalanced = tier == "Balanced";
+            bool consolidated = Plugin.CfgSystemPlacement == null
+                || !string.Equals(Plugin.CfgSystemPlacement.Value, "PerSection", StringComparison.OrdinalIgnoreCase);
+
+            bool loopDetected = IsRepetitionLoop(history);
+            if (loopDetected) Plugin.Log.LogWarning("[anti-loop] Detected repetitive assistant turns; injecting diversity directive.");
+
+            // Always learn live allowed values from system messages even in Compact mode.
+            if (history != null)
+            {
+                for (int i = 0; i < history.Count; i++)
+                {
+                    TextMessage hm = history[i];
+                    if (hm == null || string.IsNullOrEmpty(hm.content)) continue;
+                    if (NormalizeRole(hm.role) == "system" && Plugin.CfgClampValues.Value)
+                        Schema.Learn(hm.content);
+                }
+            }
+
+            if (isCompact)
             {
                 JArray localMessages = new JArray();
+                StringBuilder compactSys = new StringBuilder();
+                compactSys.Append(Prompts.Apply("local_compact", BuildCompactLocalPrompt(summon), Prompts.CharScope()));
 
-                // 1. Single concise system prompt (~120 tokens)
-                // Scoped: this text names her and the player, and in Local Model
-                // Mode it is the ENTIRE system prompt, so an unscoped freeze is
-                // the worst instance of the cross-character leak, not the least.
-                string compactPrompt = Prompts.Apply("local_compact",
-                    BuildCompactLocalPrompt(summon), Prompts.CharScope());
+                string compactId = summon
+                    ? Prompts.Apply("identity_summon", Identity.SummonBlock(), Prompts.CharScope())
+                    : monster
+                    ? Prompts.Apply("identity_monster", Identity.MonsterBlock(), Prompts.CharScope())
+                    : Prompts.Apply("identity", Identity.Block(), Prompts.CharScope());
+                if (!string.IsNullOrEmpty(compactId)) compactSys.Append("\n\n").Append(compactId);
+
+                string compactDoors = Prompts.Apply("final_doors", FinalDoors.Block(), Prompts.CharScope());
+                if (!string.IsNullOrEmpty(compactDoors)) compactSys.Append("\n\n").Append(compactDoors);
+
+                string compactItems = Prompts.Apply("items", suppressMainPersona ? null : Items.Block());
+                if (!string.IsNullOrEmpty(compactItems)) compactSys.Append("\n\n").Append(compactItems);
+
+                string compactDanger = Prompts.Apply("murder", suppressMainPersona ? null : Murder.Block());
+                if (!string.IsNullOrEmpty(compactDanger)) compactSys.Append("\n\n").Append(compactDanger);
+
+                string compactLive = GameVocab.LiveContract();
+                if (!string.IsNullOrEmpty(compactLive)) compactSys.Append("\n\n").Append(compactLive);
+
+                string compactSkip = suppressMainPersona ? null : Prompts.Apply("roleplay_timeskip", Roleplay.TimeskipBlock());
+                if (!string.IsNullOrEmpty(compactSkip)) compactSys.Append("\n\n").Append(compactSkip);
+
+#if CANALPA
+                string compactCanalpa = suppressMainPersona ? null : Prompts.Apply("canalpa", Canalpa.Block());
+                if (!string.IsNullOrEmpty(compactCanalpa)) compactSys.Append("\n\n").Append(compactCanalpa);
+#endif
+                string compactOoc = Prompts.Apply("local_ooc", Ooc.Block());
+                if (!string.IsNullOrEmpty(compactOoc)) compactSys.Append("\n\n[CURRENT TURN OVERRIDE]\n").Append(compactOoc);
+
+                if (loopDetected)
+                    compactSys.Append("\n\n[Anti-Repetition Notice: Your recent replies repeated phrasing. Move forward with NEW dialogue and action; do NOT repeat earlier lines.]");
+
                 JObject sysObj = new JObject();
                 sysObj["role"] = "system";
-                sysObj["content"] = compactPrompt;
+                sysObj["content"] = compactSys.ToString().Trim();
                 localMessages.Add(sysObj);
 
-                // 2. Only recent conversation turns (last 6 messages max, skipping system)
-                int start = Math.Max(0, history.Count - 6);
-                for (int i = start; i < history.Count; i++)
+                if (history != null)
                 {
-                    TextMessage m = history[i];
-                    if (m == null || string.IsNullOrEmpty(m.content)) continue;
-                    string role = NormalizeRole(m.role);
-                    if (role == "system") continue;
+                    int start = Math.Max(0, history.Count - 8);
+                    for (int i = start; i < history.Count; i++)
+                    {
+                        TextMessage m = history[i];
+                        if (m == null || string.IsNullOrEmpty(m.content)) continue;
+                        string role = NormalizeRole(m.role);
+                        if (role == "system") continue;
 
-                    JObject jm = new JObject();
-                    jm["role"] = role;
-                    jm["content"] = m.content;
-                    localMessages.Add(jm);
+                        JObject jm = new JObject();
+                        jm["role"] = role;
+                        jm["content"] = m.content;
+                        localMessages.Add(jm);
+                    }
                 }
 
-                // 3. OOC override if player used [OOC]
-                string localOoc = Prompts.Apply("local_ooc", Ooc.Block());
-                if (localOoc != null)
-                {
-                    JObject oo = new JObject();
-                    oo["role"] = "system";
-                    oo["content"] = localOoc;
-                    localMessages.Add(oo);
-                }
-
-                // 4. Vision image if present
                 if (image != null)
                 {
                     JArray parts = new JArray();
@@ -3426,7 +4025,8 @@ namespace AI2UCustomAI
                     JObject pic = new JObject();
                     pic["type"] = "image_url";
                     JObject urlObj = new JObject();
-                    urlObj["url"] = "data:image/jpeg;base64," + image;
+                    urlObj["url"] = "data:image/png;base64," + image;
+                    urlObj["detail"] = "low";
                     pic["image_url"] = urlObj;
                     parts.Add(pic);
 
@@ -3439,10 +4039,24 @@ namespace AI2UCustomAI
                 JObject payload = new JObject();
                 payload["model"] = Plugin.CfgModel.Value;
                 payload["messages"] = localMessages;
-                payload["temperature"] = Plugin.CfgTemperature.Value;
-                if (Plugin.CfgMaxTokens.Value > 0)
-                    payload["max_tokens"] = Plugin.CfgMaxTokens.Value;
+                int localTokens = Plugin.CfgMaxTokens != null ? Plugin.CfgMaxTokens.Value : 3000;
+                if (NeedsMaxCompletionTokens(Plugin.CfgBaseUrl.Value, Plugin.CfgModel.Value))
+                {
+                    if (localTokens > 0) payload["max_completion_tokens"] = localTokens;
+                }
+                else
+                {
+                    float temp = Plugin.CfgTemperature.Value + (loopDetected ? 0.15f : 0f);
+                    payload["temperature"] = Mathf.Clamp(temp, 0f, 1.2f);
+                    if (localTokens > 0) payload["max_tokens"] = localTokens;
+                }
 
+                if (Plugin.CfgHideReasoning.Value && IsOpenRouterEndpoint())
+                {
+                    JObject rsn = new JObject();
+                    rsn["exclude"] = true;
+                    payload["reasoning"] = rsn;
+                }
                 if (Plugin.CfgJsonMode.Value)
                 {
                     JObject fmt = new JObject();
@@ -3454,191 +4068,104 @@ namespace AI2UCustomAI
                 return payload.ToString(Formatting.None);
             }
 
-            JArray messages = new JArray();
-            for (int i = 0; i < history.Count; i++)
+            List<string> leadContextBlocks = new List<string>();
+            List<string> trailContextBlocks = new List<string>();
+            JArray convMessages = new JArray();
+
+            if (history != null)
             {
-                TextMessage m = history[i];
-                if (m == null || m.content == null) continue;
-                JObject jm = new JObject();
-                string role = NormalizeRole(m.role);
+                int skipBefore = 0;
+                if (isBalanced)
+                {
+                    int nonSys = 0;
+                    for (int i = history.Count - 1; i >= 0; i--)
+                    {
+                        if (history[i] != null && NormalizeRole(history[i].role) != "system") nonSys++;
+                        if (nonSys >= 16) { skipBefore = i; break; }
+                    }
+                }
 
-                // Communicator.cs:165 seeds slot 0 of every character's history
-                // with an empty system message and the shipped build never fills
-                // it in, because the real prompt is assembled server-side from the
-                // x-token header. Forwarding an empty system message is not
-                // harmful, just pointless - Lore.Block() below is what goes in its
-                // place.
-                if (role == "system" && m.content.Trim().Length == 0) continue;
-                jm["role"] = role;
-                jm["content"] = m.content;
-                messages.Add(jm);
+                for (int i = 0; i < history.Count; i++)
+                {
+                    TextMessage m = history[i];
+                    if (m == null || m.content == null) continue;
+                    string role = NormalizeRole(m.role);
+                    if (role == "system" && m.content.Trim().Length == 0) continue;
 
-                // The level's system prompt enumerates the legal values; learn them from it so
-                // clamping tracks whichever level is loaded instead of a hardcoded guess.
-                if (role == "system" && Plugin.CfgClampValues.Value)
-                    Schema.Learn(m.content);
+                    if (role == "system")
+                    {
+                        if (consolidated) leadContextBlocks.Add(m.content);
+                        else
+                        {
+                            JObject js = new JObject();
+                            js["role"] = "system";
+                            js["content"] = m.content;
+                            convMessages.Add(js);
+                        }
+                        continue;
+                    }
+
+                    if (isBalanced && i < skipBefore) continue;
+
+                    JObject jm = new JObject();
+                    jm["role"] = role;
+                    jm["content"] = m.content;
+                    convMessages.Add(jm);
+                }
             }
 
-            // Who she is and what she knows. First of the injected blocks on
-            // purpose: it is the level prompt's replacement, so everything after
-            // it - the engine whitelist, the names, the danger state - reads as a
-            // correction to it rather than the other way round.
-            string lore = Prompts.Apply("lore", summon ? null : Lore.Block(), Prompts.CharScope());
+            string lore = Prompts.Apply("lore", suppressMainPersona ? null : Lore.Block(), Prompts.CharScope());
             if (lore != null)
             {
-                JObject lo = new JObject();
-                lo["role"] = "system";
-                lo["content"] = lore;
-                messages.Add(lo);
+                leadContextBlocks.Add(lore);
                 Lore.Report();
             }
 
-            // The four-doors trial. Immediately after the persona because it
-            // QUALIFIES the persona: three of the four speakers wear the chosen
-            // girl's identity as an act, and vanilla delivered that instruction
-            // server-side (the client never sends its Pretend term), so on this
-            // endpoint no door knew whether she was real. All four then claimed
-            // to be the real one under [OOC] - honestly, since nothing in their
-            // prompts said otherwise. Null everywhere but the Blue-line final
-            // doors scene.
-            string doors = Prompts.Apply("doors", summon ? null : FinalDoors.Block());
-            if (doors != null)
-            {
-                JObject dr = new JObject();
-                dr["role"] = "system";
-                dr["content"] = doors;
-                messages.Add(dr);
-            }
+            string doors = Prompts.Apply("doors", suppressMainPersona ? null : FinalDoors.Block());
+            if (doors != null) leadContextBlocks.Add(doors);
 
-            // The difficulty disposition, straight after the persona so it reads
-            // as part of WHO SHE IS rather than as a rule imposed from outside.
-            // Null on Normal - the request is then byte-identical to the slider
-            // not existing, which is what "Normal is the base game" means.
-            string diff = Prompts.Apply("difficulty", summon ? null : Difficulty.Block(), Prompts.DifficultyScope());
-            if (diff != null)
-            {
-                JObject df = new JObject();
-                df["role"] = "system";
-                df["content"] = diff;
-                messages.Add(df);
-            }
+            string diff = Prompts.Apply("difficulty", suppressMainPersona ? null : Difficulty.Block(), Prompts.DifficultyScope());
+            if (diff != null) leadContextBlocks.Add(diff);
 
-            // How her own home works. Straight after the lore because it is the
-            // same subject continued: the lore block hands her the answers, this
-            // hands her the machinery those answers go into. Nothing here varies
-            // per playthrough except the bookshelf order, which it reads live.
-            string mech = Prompts.Apply("mechanics", summon ? null : Mechanics.Block(), Prompts.LevelScope());
-            if (mech != null)
-            {
-                JObject mo = new JObject();
-                mo["role"] = "system";
-                mo["content"] = mech;
-                messages.Add(mo);
-            }
+            string mech = Prompts.Apply("mechanics", suppressMainPersona ? null : Mechanics.Block(), Prompts.LevelScope());
+            if (mech != null) leadContextBlocks.Add(mech);
 
-            // Her temper, and under hard difficulty how much this turn is allowed
-            // to count. Placed after the mechanics block because it is about her
-            // rather than about the house, and the schema block below still gets
-            // the last word on which field names are legal.
-            string feel = Prompts.Apply("feelings", summon ? null : Feelings.Block());
-
-            // Its own key, because it belongs to CfgHardDifficulty rather than to
-            // the feelings block it used to be glued onto. Sharing a key meant a
-            // saved override pinned this text on regardless of the toggle - a
-            // switch that reads ON in the menu while doing nothing is the worst
-            // shape a setting can take.
-            // Only when the feelings block itself went out. Before the split,
-            // HardBlock was appended inside Feelings.Block(), so its early return
-            // when CfgSendFeelings is off suppressed both - and emitting the
-            // moments taxonomy on its own would be new behaviour, not a fix.
-            if (!summon && feel != null)
+            string feel = Prompts.Apply("feelings", suppressMainPersona ? null : Feelings.Block());
+            if (!suppressMainPersona && feel != null)
             {
                 string moments = Prompts.Apply("feelings_moments", Feelings.HardBlock());
                 if (moments != null) feel = feel + moments;
             }
-            if (feel != null)
-            {
-                JObject fo = new JObject();
-                fo["role"] = "system";
-                fo["content"] = feel;
-                messages.Add(fo);
-            }
+            if (feel != null) leadContextBlocks.Add(feel);
 
-            // The whitelist read off the live scene. This goes in as its own
-            // system message after the level prompt so it wins any conflict:
-            // the level prompt describes the world, but only these values
-            // survive contact with the engine.
             string contract = Prompts.Apply("contract", GameVocab.Contract());
-
-            // Appended AFTER any override, and never routed through the editor.
-            // These are the level's door unlocks and the scene's encounter
-            // fields, and they are the only implementation of those mechanics
-            // anywhere in the mod - a frozen level-1 contract carried into level
-            // 3 would remove the escape pod's unlock entirely and softlock the
-            // run, and remove the Dark Siren's win condition, which by that
-            // scene's own rules then kills the player on the second failure.
             string liveContract = GameVocab.LiveContract();
             if (liveContract != null)
                 contract = (contract ?? "") + liveContract;
-            if (contract != null)
-            {
-                JObject engine = new JObject();
-                engine["role"] = "system";
-                engine["content"] = contract;
-                messages.Add(engine);
-            }
+            if (contract != null) leadContextBlocks.Add(contract);
 
-            // The names the player chose. The level prompt that would normally
-            // carry them is substituted server-side, so without this she has no
-            // idea what she is called and picks something new each session.
-            // A summon gets the opposite of this: told whose name NOT to answer to.
-            // Two keys, not one. A summon is a different character speaking through
-            // a different block, and sharing a key would let an edit written for
-            // her ordinary self replace the summon's identity as well - the
-            // override would look like it had leaked into the wrong scene.
             string identity = summon
                 ? Prompts.Apply("identity_summon", Identity.SummonBlock(), Prompts.CharScope())
+                : monster
+                ? Prompts.Apply("identity_monster", Identity.MonsterBlock(), Prompts.CharScope())
                 : Prompts.Apply("identity", Identity.Block(), Prompts.CharScope());
             if (identity != null)
             {
-                JObject who = new JObject();
-                who["role"] = "system";
-                who["content"] = identity;
-                messages.Add(who);
+                leadContextBlocks.Add(identity);
                 Identity.Report();
             }
 
-            // What she can actually hand over. The giving_to_player field is
-            // only documented in the server-side level prompt we replace, so
-            // without this block the model never learns it exists and every
-            // "here you go" hands over nothing.
-            string gifts = Prompts.Apply("items", summon ? null : Items.Block());
+            string gifts = Prompts.Apply("items", suppressMainPersona ? null : Items.Block());
             if (gifts != null)
             {
-                JObject gi = new JObject();
-                gi["role"] = "system";
-                gi["content"] = gifts;
-                messages.Add(gi);
+                leadContextBlocks.Add(gifts);
                 Items.Report();
             }
 
-            // Where she stands on anger, trust and whether a chase is already
-            // running. Without this she argues politely while the engine has her
-            // charging with a knife, because the engine replaces npc_action and
-            // never touches the line she wrote.
-            string danger = Prompts.Apply("murder", summon ? null : Murder.Block());
-            if (danger != null)
-            {
-                JObject dg = new JObject();
-                dg["role"] = "system";
-                dg["content"] = danger;
-                messages.Add(dg);
-            }
+            string danger = Prompts.Apply("murder", suppressMainPersona ? null : Murder.Block());
+            if (danger != null) trailContextBlocks.Add(danger);
 
-            // The game's schema is strict; nudge models that like to wrap output in prose or fences.
-            JObject reminder = new JObject();
-            reminder["role"] = "system";
-            reminder["content"] = "Reply with a single raw JSON object only. No markdown fences, no commentary, "
+            string reminderText = "Reply with a single raw JSON object only. No markdown fences, no commentary, "
                 + "no reasoning. Every value must be copied exactly from the allowed lists given above - do not "
                 + "invent new values, do not use numbers where a listed word is required, and do not write prose "
                 + "into fields like npc_action or npc_face_expression. Always include npc_reply_to_player. "
@@ -3649,13 +4176,6 @@ namespace AI2UCustomAI
                 + "the player an object, you MUST also set giving_to_player to that item's bare name, or "
                 + "nothing is transferred. giving_to_player is free text and is exempt from the allowed-value "
                 + "lists, but it is still capped at 20 characters. "
-                // A played session produced "I am the AI language model controlling
-                // Estelle..." as her spoken line, unprompted, when the player tried
-                // something the prompt had no mechanism for. The mechanisms exist
-                // now (timeskip, actions, OOC), so what remains is stating the
-                // boundary: the fiction does not break itself. OOC's own block is
-                // appended AFTER this one on tagged turns and explicitly overrides
-                // it, so the debug channel is unaffected.
                 + "Finally: npc_reply_to_player is ALWAYS spoken in character, as her. Never "
                 + "answer as a language model, mention prompts, fields, mods or being an AI "
                 + "assistant in the meta sense, or negotiate about what the game supports - "
@@ -3663,52 +4183,20 @@ namespace AI2UCustomAI
                 + "thing, she declines or reacts in her own voice; only an explicit "
                 + "out-of-character instruction appended below this message can suspend that.";
 
-            // Reply length, and only when one was actually asked for.
-            //
-            // Appended here rather than to a persona block because this is the last
-            // system message before the OOC note, and length adherence decays with
-            // distance from the end of the prompt. At 0 nothing is emitted at all,
-            // which is what keeps the default request byte-identical to previous
-            // versions instead of quietly re-tuning everyone's dialogue.
-            //
-            // Worded as permission rather than a target on purpose: a plain "write
-            // N words" makes a model pad a two-word answer up to length, and "yes"
-            // becoming a paragraph is a worse regression than short replies were.
             int replyWords = Plugin.CfgReplyWordLimit == null ? 0 : Plugin.CfgReplyWordLimit.Value;
-
-            // 0 means "use MaxTokens as-is"; set below only when a word limit needs
-            // more room than an untouched MaxTokens default provides.
             int replyRoom = 0;
 
             if (replyWords > 0)
             {
-                reminder["content"] = (string)reminder["content"]
-                    + " npc_reply_to_player may run up to roughly " + replyWords + " words. You have "
+                reminderText += " npc_reply_to_player may run up to roughly " + replyWords + " words. You have "
                     + "room to finish a thought, so do not cut yourself off after a sentence or two. "
                     + "That is a ceiling and a permission, never a quota: if what you have to say is "
                     + "short then say it short, and never pad, repeat yourself or add filler to reach "
                     + "the number. It applies to npc_reply_to_player only - every other field keeps "
                     + "the limit it already has.";
 
-                // ~2 tokens per English word, plus the rest of the reaction envelope.
-                // Under that the model runs out of budget partway through
-                // npc_reply_to_player and the JSON never closes.
                 int need = replyWords * 2 + 250;
                 int have = Plugin.CfgMaxTokens == null ? 0 : Plugin.CfgMaxTokens.Value;
-
-                // Two different situations wear the same numbers here, and only one
-                // of them is the player's decision.
-                //
-                // If MaxTokens is still sitting on its shipped default, nobody chose
-                // it, and honouring it means asking for a long reply while denying
-                // the room to write one - the reply truncates mid-JSON and surfaces
-                // as a retry loop, so the setting looks broken rather than tight.
-                // Lifting the ceiling for this request keeps ReplyWordLimit
-                // self-sufficient, which is the whole point of a single knob.
-                //
-                // If the player edited MaxTokens, that number is deliberate and
-                // stays. They get the warning instead, same as before. Either way
-                // the stored config is untouched - this is a per-request ceiling.
                 bool tokensAtDefault = false;
                 try
                 {
@@ -3740,78 +4228,80 @@ namespace AI2UCustomAI
                 }
             }
 
-            reminder["content"] = Prompts.Apply("reminder", (string)reminder["content"]);
-            messages.Add(reminder);
+            string appliedReminder = Prompts.Apply("reminder", reminderText);
+            if (consolidated) leadContextBlocks.Add(appliedReminder);
+            else trailContextBlocks.Add(appliedReminder);
 
-            // The roleplay conventions, before OOC so a tagged debug turn still
-            // wins over them. The actions rule is standing (the history is full
-            // of earlier *actions* that must stay non-deniable); the timeskip
-            // block rides only the turns that carry the marker. A summon gets
-            // neither: it exists for one answer inside one moment, and handing
-            // it "time passed" or a narrated-past rule invites continuity it
-            // must not have.
             if (!summon)
             {
                 string acts = Prompts.Apply("roleplay_actions", Roleplay.ActionsBlock());
                 if (acts != null)
                 {
-                    JObject ra = new JObject();
-                    ra["role"] = "system";
-                    ra["content"] = acts;
-                    messages.Add(ra);
+                    if (consolidated) leadContextBlocks.Add(acts);
+                    else trailContextBlocks.Add(acts);
                 }
 
                 string skip = Prompts.Apply("roleplay_timeskip", Roleplay.TimeskipBlock());
-                if (skip != null)
+                if (skip != null) trailContextBlocks.Add(skip);
+            }
+
+#if CANALPA
+            string canalpa = suppressMainPersona ? null : Prompts.Apply("canalpa", Canalpa.Block());
+            if (canalpa != null) trailContextBlocks.Add(canalpa);
+#endif
+            if (loopDetected)
+            {
+                trailContextBlocks.Add(
+                    "[Anti-Repetition Notice: Your recent replies repeated nearly identical phrasing. "
+                    + "Respond directly to the latest turn with fresh wording and move the moment forward; "
+                    + "do NOT reuse sentences from prior replies.]");
+            }
+
+            string ooc = Prompts.Apply("ooc", Ooc.Block());
+            if (ooc != null) trailContextBlocks.Add(ooc);
+
+            JArray messages = new JArray();
+            if (consolidated)
+            {
+                if (leadContextBlocks.Count > 0)
                 {
-                    JObject rt = new JObject();
-                    rt["role"] = "system";
-                    rt["content"] = skip;
-                    messages.Add(rt);
+                    JObject leadSys = new JObject();
+                    leadSys["role"] = "system";
+                    leadSys["content"] = string.Join("\n\n", leadContextBlocks.ToArray());
+                    messages.Add(leadSys);
+                }
+
+                for (int i = 0; i < convMessages.Count; i++)
+                    messages.Add(convMessages[i]);
+
+                if (trailContextBlocks.Count > 0)
+                {
+                    JObject trailSys = new JObject();
+                    trailSys["role"] = "system";
+                    trailSys["content"] = string.Join("\n\n", trailContextBlocks.ToArray());
+                    messages.Add(trailSys);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < convMessages.Count; i++)
+                    messages.Add(convMessages[i]);
+                for (int i = 0; i < leadContextBlocks.Count; i++)
+                {
+                    JObject lo = new JObject();
+                    lo["role"] = "system";
+                    lo["content"] = leadContextBlocks[i];
+                    messages.Add(lo);
+                }
+                for (int i = 0; i < trailContextBlocks.Count; i++)
+                {
+                    JObject to = new JObject();
+                    to["role"] = "system";
+                    to["content"] = trailContextBlocks[i];
+                    messages.Add(to);
                 }
             }
 
-            // Canalpa's offers, on the turns they are actually available. Placed
-            // after the engine contract so the extra field reads as an addition to
-            // the schema rather than something the contract forgot, and null on
-            // every turn the gate does not pass - including always, while the mode
-            // is off - so an ordinary request is unchanged byte for byte.
-#if CANALPA
-            string canalpa = Prompts.Apply("canalpa", Canalpa.Block());
-            if (canalpa != null)
-            {
-                JObject co = new JObject();
-                co["role"] = "system";
-                co["content"] = canalpa;
-                messages.Add(co);
-            }
-#endif
-
-            // Last - actually last, and the order is load-bearing. This block used
-            // to sit before Canalpa's while its comment claimed "last on purpose",
-            // and the lie stayed invisible for a version because Canalpa's block
-            // only appeared on the occasional turn. 5.0 made the clearance act
-            // permanently live on level 3, which put "this is your own judgement -
-            // never mention this note" AFTER the developer-mode instructions in
-            // every request; a logged session then showed five consecutive OOC
-            // turns answered in character, refusing a debug request by "her bar".
-            // Recency is the tiebreak the model actually uses, so the block that
-            // says "for this one message, drop all of that" has to be the final
-            // word - which also matches its own rule 3b, added for the same
-            // incident.
-            string ooc = Prompts.Apply("ooc", Ooc.Block());
-            if (ooc != null)
-            {
-                JObject oo = new JObject();
-                oo["role"] = "system";
-                oo["content"] = ooc;
-                messages.Add(oo);
-            }
-
-            // The picture she is being shown, last so it is the turn she answers.
-            // Same content-array shape the game builds at
-            // ChatGPTConversation.BuildAzureImageRequest, which is the ordinary
-            // OpenAI vision form, so any endpoint that takes images takes this.
             if (image != null)
             {
                 JArray parts = new JArray();
@@ -3839,12 +4329,18 @@ namespace AI2UCustomAI
             JObject root = new JObject();
             root["model"] = Plugin.CfgModel.Value;
             root["messages"] = messages;
-            root["temperature"] = Plugin.CfgTemperature.Value;
-            root["max_tokens"] = replyRoom > 0 ? replyRoom : Plugin.CfgMaxTokens.Value;
+            int finalMaxTokens = replyRoom > 0 ? replyRoom : Plugin.CfgMaxTokens.Value;
+            if (NeedsMaxCompletionTokens(Plugin.CfgBaseUrl.Value, Plugin.CfgModel.Value))
+            {
+                root["max_completion_tokens"] = finalMaxTokens;
+            }
+            else
+            {
+                float temp = Plugin.CfgTemperature.Value + (loopDetected ? 0.15f : 0f);
+                root["temperature"] = Mathf.Clamp(temp, 0f, 1.2f);
+                root["max_tokens"] = finalMaxTokens;
+            }
 
-            // OpenRouter only - see IsOpenRouterEndpoint. Everywhere else the
-            // reasoning models either hide their thinking already or expose a
-            // differently-named control, and an unknown field is a 400.
             if (Plugin.CfgHideReasoning.Value && IsOpenRouterEndpoint())
             {
                 JObject reasoning = new JObject();
@@ -3928,23 +4424,19 @@ namespace AI2UCustomAI
         {
             if (string.IsNullOrEmpty(content)) return null;
 
-            string s = content.Trim();
+            string s = StripThinking(content);
+            if (string.IsNullOrEmpty(s)) return null;
+
+            int firstBrace = s.IndexOf('{');
             int fence = s.IndexOf("```", StringComparison.Ordinal);
-            if (fence >= 0)
+            if (fence >= 0 && (firstBrace < 0 || fence < firstBrace))
             {
                 int start = s.IndexOf('{', fence);
                 if (start >= 0) s = s.Substring(start);
             }
 
-            // A reply is usually one clean object, but the first { is not
-            // always its door. A real Siren session produced {"{"npc_action":...
-            // - a stray {" glued onto an otherwise perfect reply - and all
-            // three retries wore the same wart, so the mod declared the turn
-            // unusable and threw it away, replies the eye reads effortlessly.
-            // One malformed byte from the model must never cost a turn: when
-            // the object starting at one { will not parse, the next { gets
-            // its chance. Clean replies parse on the first try and never
-            // reach the loop's second pass.
+            // Clean or garbage-prefixed replies try successive '{' offsets; if that
+            // still fails and a code fence existed after earlier braces, try after it.
             int open = s.IndexOf('{');
             int tries = 0;
             while (open >= 0 && tries++ < 8)
@@ -3952,6 +4444,16 @@ namespace AI2UCustomAI
                 JObject o = TryBalancedParse(s, open);
                 if (o != null) return o;
                 open = s.IndexOf('{', open + 1);
+            }
+
+            if (fence >= 0 && firstBrace >= 0 && fence > firstBrace)
+            {
+                int fenceOpen = s.IndexOf('{', fence);
+                if (fenceOpen >= 0)
+                {
+                    JObject o = TryBalancedParse(s, fenceOpen);
+                    if (o != null) return o;
+                }
             }
             return null;
         }
@@ -4009,7 +4511,7 @@ namespace AI2UCustomAI
             }
             req.SetRequestHeader("Content-Type", "application/json");
             req.SetRequestHeader("Authorization", "Bearer " + Plugin.CfgApiKey.Value);
-            req.SetRequestHeader("HTTP-Referer", "https://github.com/ai2u-custom-ai");
+            req.SetRequestHeader("HTTP-Referer", "https://github.com/LukaTheHero/AI2U-CustomAI-Mod");
             req.SetRequestHeader("X-Title", "AI2U Custom AI");
         }
 

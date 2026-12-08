@@ -139,7 +139,8 @@ namespace AI2UCustomAI
                 // Toggle off, or a game patch renamed a field: run the stock
                 // method, stock bug included. Never trade a known freeze for
                 // an unknown throw in a per-frame path.
-                if (!Plugin.CfgStuckRecovery.Value) return true;
+                if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return true;
+                if (Plugin.CfgStuckRecovery == null || !Plugin.CfgStuckRecovery.Value) return true;
                 if (FPlayer == null || FPushing == null || FStartPos == null
                     || FDistance == null || FListener == null || FCoroutine == null) return true;
 
@@ -204,7 +205,8 @@ namespace AI2UCustomAI
 
         public static void Observe()
         {
-            if (!Plugin.CfgStuckRecovery.Value) return;
+            if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+            if (Plugin.CfgStuckRecovery == null || !Plugin.CfgStuckRecovery.Value) return;
             try { ObserveCore(); }
             catch (Exception e)
             {
@@ -212,18 +214,39 @@ namespace AI2UCustomAI
             }
         }
 
+        public static bool RecoverNow()
+        {
+            try
+            {
+                NPCController ctrl = Controller();
+                if (ctrl == null || !ctrl.gameObject.activeInHierarchy) return false;
+                object tree = Tree(ctrl);
+                Recover(ctrl, ctrl.nav, tree);
+                _lastSig = null;
+                return true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning("Unstuck: manual recovery failed: " + e.Message);
+                return false;
+            }
+        }
+
+        static bool IsActiveMovementOrder(string act)
+        {
+            return act == "FollowingPlayer"
+                || act == "FollowingPlayer_Closely"
+                || act == "Walking"
+                || act == "Patrolling";
+        }
+
         static void ObserveCore()
         {
             NPCController ctrl = Controller();
             if (ctrl == null || !ctrl.gameObject.activeInHierarchy) { _lastSig = null; return; }
 
-            // New character or new level: yesterday's evidence is about
-            // someone else.
             if (ctrl.GetInstanceID() != _lastCtrl) { _lastCtrl = ctrl.GetInstanceID(); _lastSig = null; }
 
-            // Scripted sequences own her on purpose: endings, minigames, and
-            // the final chase all stop or steer her outside the normal tree,
-            // and "not obeying npc_action" is correct behaviour there.
             if (GameManager.curAIGameStatus != CurrentAIGameStatus.Normal) { _lastSig = null; return; }
             if (Murder.InFinalChase()) { _lastSig = null; return; }
 
@@ -235,14 +258,27 @@ namespace AI2UCustomAI
             NavMeshAgent nav = ctrl.nav;
             Vector3 pos = ctrl.transform.position;
 
-            bool diverged = next != null && cur != null
-                && !string.Equals(next, cur, StringComparison.Ordinal);
-            bool still = nav != null
-                && nav.velocity.sqrMagnitude < 0.01f
-                && (pos - _lastPos).sqrMagnitude < 0.0025f;
+            // Never false-fire on idle/sitting NPCs when NextAction is Other/Sitting/Standing.
+            bool chairSitting = false;
+            try { chairSitting = Traverse.Create(ctrl).Field("chair_Sitted").GetValue() != null; } catch { }
+            if ((cur == "Sitting" || chairSitting) && !IsActiveMovementOrder(next))
+            {
+                _lastSig = null;
+                _lastPos = pos;
+                _lastWhen = Time.realtimeSinceStartup;
+                return;
+            }
 
-            string sig = diverged ? next + "|" + cur : null;
-            bool wedged = diverged && still
+            bool diverged = IsActiveMovementOrder(next) && !string.Equals(next, cur, StringComparison.Ordinal);
+            bool disabledNavFollow = (next == "FollowingPlayer" || next == "FollowingPlayer_Closely"
+                || cur == "FollowingPlayer" || cur == "FollowingPlayer_Closely")
+                && nav != null && !nav.enabled;
+            bool still = disabledNavFollow || (nav != null && nav.enabled
+                && nav.velocity.sqrMagnitude < 0.01f
+                && (pos - _lastPos).sqrMagnitude < 0.0025f);
+
+            string sig = (diverged || disabledNavFollow) ? (next + "|" + cur + (disabledNavFollow ? "|disabled" : "")) : null;
+            bool wedged = (diverged || disabledNavFollow) && still
                 && sig == _lastSig
                 && Time.realtimeSinceStartup - _lastWhen > 3f;
 
@@ -253,65 +289,122 @@ namespace AI2UCustomAI
             if (!wedged) return;
 
             Plugin.Log.LogWarning("Unstuck: her decision loop is parked (she wants \"" + next
-                + "\" but is frozen mid-\"" + cur + "\" and has not moved between two replies)."
-                + " Restarting her behavior tree.");
+                + "\" while in \"" + cur + "\" and stopped moving)."
+                + " Resetting navigation & behavior tree.");
             Recover(ctrl, nav, tree);
             _lastSig = null;
         }
 
-        static void Recover(NPCController ctrl, NavMeshAgent nav, object tree)
+        static void SetVarIfPresent(object tree, string name, object value)
         {
-            // 1. Her feet. A shove down a slope can leave the agent off the
-            // mesh entirely, where SetDestination fails silently forever -
-            // nav.Warp through the nearest sampled point is the same repair
-            // the game's own Teleport() uses.
             try
             {
-                if (nav != null && !nav.isOnNavMesh)
+                MethodInfo get = tree.GetType().GetMethod("GetVariable", new Type[] { typeof(string) });
+                if (get == null) return;
+                object sv = get.Invoke(tree, new object[] { name });
+                if (sv == null) return;
+                MethodInfo set = sv.GetType().GetMethod("SetValue", new Type[] { typeof(object) });
+                if (set != null) { set.Invoke(sv, new object[] { value }); return; }
+                PropertyInfo prop = sv.GetType().GetProperty("Value");
+                if (prop != null && prop.CanWrite && (value == null || prop.PropertyType.IsInstanceOfType(value)))
+                    prop.SetValue(sv, value, null);
+            }
+            catch { }
+        }
+
+        static void Recover(NPCController ctrl, NavMeshAgent nav, object tree)
+        {
+            // 1. Release stuck sit / chair locks & dangling move coroutines first.
+            try
+            {
+                Traverse tc = Traverse.Create(ctrl);
+                Coroutine cm = tc.Field("currentMoveCoroutine").GetValue<Coroutine>();
+                if (cm != null)
                 {
-                    NavMeshHit hit;
-                    if (NavMesh.SamplePosition(ctrl.transform.position, out hit, 10f, NavMesh.AllAreas))
+                    try { ctrl.StopCoroutine(cm); } catch { }
+                    tc.Field("currentMoveCoroutine").SetValue(null);
+                }
+                if (ctrl.GetType().Name == "NPCController_Siren_BehaviorTree")
+                {
+                    Coroutine wm = tc.Field("waterballMoveCoroutine").GetValue<Coroutine>();
+                    if (wm != null)
                     {
-                        nav.Warp(hit.position);
-                        Plugin.Log.LogInfo("Unstuck: she was off the NavMesh; re-seated her on it.");
+                        try { ctrl.StopCoroutine(wm); } catch { }
+                        tc.Field("waterballMoveCoroutine").SetValue(null);
+                    }
+                }
+                object sitCoObj = tc.Field("sitAndStandUpCoroutine").GetValue();
+                if (sitCoObj is System.Collections.IEnumerator)
+                {
+                    try { ctrl.StopCoroutine((System.Collections.IEnumerator)sitCoObj); } catch { }
+                }
+                else if (sitCoObj is Coroutine)
+                {
+                    try { ctrl.StopCoroutine((Coroutine)sitCoObj); } catch { }
+                }
+                tc.Field("sitAndStandUpCoroutine").SetValue(null);
+
+                object chair = tc.Field("chair_Sitted").GetValue();
+                if (chair != null)
+                {
+                    try { Traverse.Create(chair).Method("ResetChair").GetValue(); } catch { }
+                }
+                tc.Field("chair_Sitted").SetValue(null);
+                tc.Field("assignedTargetChair").SetValue(null);
+            }
+            catch { }
+
+            // 2. Ensure NavMeshAgent is enabled & seated cleanly on NavMesh.
+            try
+            {
+                if (nav != null)
+                {
+                    if (!nav.enabled)
+                    {
+                        nav.enabled = true;
+                        Plugin.Log.LogInfo("Unstuck: re-enabled NavMeshAgent.");
+                    }
+                    if (!nav.isOnNavMesh)
+                    {
+                        NavMeshHit hit;
+                        if (NavMesh.SamplePosition(ctrl.transform.position, out hit, 10f, NavMesh.AllAreas))
+                        {
+                            nav.Warp(hit.position);
+                            Plugin.Log.LogInfo("Unstuck: she was off the NavMesh; re-seated her on it.");
+                        }
                     }
                 }
             }
             catch { }
 
-            // 2. The dangling walk. Stop() is the game's own reset: it kills
-            // the coroutine, clears the walking animation and nulls
-            // currentMoveCoroutine. Orphaning a callback here is fine - the
-            // tree that owned it is about to be rebuilt.
+            // 3. Stop active walk and clear NavMesh path safely.
             try { ctrl.Stop(); } catch { }
-            try { if (nav != null && nav.isOnNavMesh) nav.ResetPath(); } catch { }
+            try { if (nav != null && nav.enabled && nav.isOnNavMesh) nav.ResetPath(); } catch { }
 
-            // 3. The tree itself - the actual fix. Disable + Enable with no
-            // arguments destroys and rebuilds the task stack (Behavior
-            // Designer's own RestartBehaviorTree does exactly this pair), so
-            // every parked node - FollowTargetObjects, FaceTo, a held Sit -
-            // starts over. SharedVariables live on the Behavior component
-            // and survive, and the reply that triggered this observation is
-            // handed to the game right after, so ReceiveChatGPT primes the
-            // fresh tree with the action she just chose.
-            try
+            // 4. Reset Behavior Tree variables & restart task stack cleanly.
+            if (tree != null)
             {
-                Type bt = tree.GetType();
-                MethodInfo dis = bt.GetMethod("DisableBehavior", Type.EmptyTypes);
-                MethodInfo en = bt.GetMethod("EnableBehavior", Type.EmptyTypes);
-                if (dis == null || en == null)
+                try
                 {
-                    Plugin.Log.LogWarning("Unstuck: this Behavior Designer build hides its restart "
-                        + "methods, so the tree was left alone.");
+                    SetVarIfPresent(tree, "NextAction", NPCActivities.Standing);
+                    SetVarIfPresent(tree, "CurrentAction", NPCActivities.Standing);
+
+                    Type bt = tree.GetType();
+                    MethodInfo dis = bt.GetMethod("DisableBehavior", Type.EmptyTypes);
+                    MethodInfo en = bt.GetMethod("EnableBehavior", Type.EmptyTypes);
+                    if (dis == null || en == null)
+                    {
+                        Plugin.Log.LogWarning("Unstuck: this Behavior Designer build hides its restart methods.");
+                        return;
+                    }
+                    dis.Invoke(tree, null);
+                    en.Invoke(tree, null);
+                }
+                catch (Exception e)
+                {
+                    Plugin.Log.LogWarning("Unstuck: tree restart failed: " + e.Message);
                     return;
                 }
-                dis.Invoke(tree, null);
-                en.Invoke(tree, null);
-            }
-            catch (Exception e)
-            {
-                Plugin.Log.LogWarning("Unstuck: tree restart failed: " + e.Message);
-                return;
             }
 
             // 4. Her sense of place. current_location is written only by

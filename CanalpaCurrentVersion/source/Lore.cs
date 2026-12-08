@@ -369,7 +369,7 @@ namespace AI2UCustomAI
         // recipes - the same bleed already fixed for her persona blocks.
         static bool SpeakerIs(int ownLevel, string person)
         {
-            if (Identity.IsSummon()) return false;
+            if (Identity.IsSummon() || Identity.IsMonster()) return false;
 
             int lv = Level();
             if (lv == ownLevel) return true;
@@ -510,7 +510,7 @@ namespace AI2UCustomAI
         // whichever one arrives.
         static readonly string[] People = { "Eddie", "Elysia", "Estelle", "Eiona" };
 
-        static string PersonName()
+        internal static string PersonName()
         {
             string raw = CharacterName();
             if (raw == null) return null;
@@ -690,6 +690,13 @@ namespace AI2UCustomAI
             { "UnFixedStructures","Structures still broken" },
             { "BindingGemColor","The binding gem colours" },
             { "TreasureLocation","Where the treasure is buried" },
+            { "SystemName",   "Current star system" },
+            { "BodyType",     "Current celestial body type" },
+            { "BodyName",     "Current celestial body" },
+            { "Color",        "Planet colour" },
+            { "DestinationSystemName", "Target star system" },
+            { "DestinationStatus", "Destination status" },
+            { "DirectionToDestination", "Direction to destination" },
             { "LastTopic",    "What you and the player last talked about" },
             { "Appearance",   "How you look" },
             { "PlayerBio",    "What you know about the player" },
@@ -1078,6 +1085,30 @@ namespace AI2UCustomAI
             catch (Exception) { return; }
             if (entries == null || entries.Count == 0) return;
 
+            // Collect active Investigatable names in the live scene so Easter-egg variants
+            // (dracaena_plant_* / plushie_eclair) only enter context when actually active.
+            HashSet<string> activeSceneObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                Type invType = AccessTools.TypeByName("Investigatable");
+                UnityEngine.Object[] objs = invType != null ? UnityEngine.Object.FindObjectsOfType(invType, false) : null;
+                if (objs != null)
+                {
+                    foreach (UnityEngine.Object obj in objs)
+                    {
+                        Component comp = obj as Component;
+                        if (comp == null || comp.gameObject == null || !comp.gameObject.activeInHierarchy) continue;
+                        Traverse it = Traverse.Create(comp);
+                        string invName = it.Property("Name").PropertyExists()
+                            ? it.Property("Name").GetValue<string>()
+                            : (it.Field("Name").FieldExists() ? it.Field("Name").GetValue<string>() : null);
+                        if (!string.IsNullOrEmpty(invName))
+                            activeSceneObjects.Add(invName.Trim());
+                    }
+                }
+            }
+            catch { }
+
             // Cap raised from 40 to 64. Counted per scene, the authored entries run
             // 1, 9, 10, 13, 28, 38, 38, 40, 46 - so 40 was quietly truncating the
             // two largest scenes and sitting exactly on the boundary of a third.
@@ -1101,6 +1132,12 @@ namespace AI2UCustomAI
                 catch (Exception) { continue; }
 
                 if (name == null) continue;
+                if (name.StartsWith("dracaena_plant", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, "plushie_eclair", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!activeSceneObjects.Contains(name.Trim()))
+                        continue;
+                }
 
                 // 14 of the game's 187 entries have these two values swapped by
                 // whoever authored them - all ten in level7 (Eiona), plus four in
@@ -1660,6 +1697,240 @@ namespace AI2UCustomAI
             else
                 Plugin.Log.LogInfo("Lore: persona \"" + (term ?? "(none)")
                     + "\" plus " + _factCount + " known facts sent to the model.");
+        }
+
+        public static void Install(Harmony h)
+        {
+            foreach (Type nested in typeof(Lore).GetNestedTypes(
+                BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (nested.GetCustomAttributes(typeof(HarmonyPatch), false).Length == 0) continue;
+                try { h.PatchAll(nested); }
+                catch (Exception e)
+                {
+                    Plugin.Log.LogWarning("Lore: patch " + nested.Name + " skipped: " + e.Message);
+                }
+            }
+        }
+
+        static int CurrentPromptLevelSuffix()
+        {
+            int lv = Level();
+            if (lv == 0)
+            {
+                try
+                {
+                    Type t = AccessTools.TypeByName("LevelManager_HubWorld");
+                    object inst = t != null ? Traverse.Create(t).Property("Instance").GetValue() : null;
+                    object idx = inst != null ? Traverse.Create(inst).Field("currentCharacterIdx").GetValue() : null;
+                    if (idx != null) return Convert.ToInt32(idx);
+                }
+                catch { }
+            }
+            else if (lv == 99)
+            {
+                try
+                {
+                    Type t = AccessTools.TypeByName("LevelManager_L99");
+                    object inst = t != null ? Traverse.Create(t).Property("Instance").GetValue() : null;
+                    object idx = inst != null ? Traverse.Create(inst).Field("currentCharacterIdx").GetValue() : null;
+                    if (idx != null) return Convert.ToInt32(idx);
+                }
+                catch { }
+            }
+            return lv;
+        }
+
+        // A14: ServerContextL99 is a static singleton that keeps stale minigame
+        // fields across L99 sessions; clear its string properties cleanly on L99 load.
+        [HarmonyPatch]
+        static class ServerContextL99ResetPatch
+        {
+            static bool Prepare() { return AccessTools.TypeByName("LevelManager_L99") != null; }
+            static MethodBase TargetMethod()
+            {
+                return AccessTools.Method(AccessTools.TypeByName("LevelManager_L99"), "Awake");
+            }
+            static void Prefix()
+            {
+                if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+                try
+                {
+                    Type t = AccessTools.TypeByName("ServerContextL99");
+                    object cur = t != null ? Traverse.Create(t).Property("CurrentServerContext").GetValue() : null;
+                    if (cur == null) return;
+                    foreach (PropertyInfo p in t.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                    {
+                        if (p.PropertyType == typeof(string) && p.CanWrite)
+                            p.SetValue(cur, null, null);
+                    }
+                    Plugin.Log.LogInfo("Lore: cleared stale ServerContextL99 state for new L99 session.");
+                }
+                catch { }
+            }
+        }
+
+        // A15: Recover unreachable item prompts (Evie L1001, ParrotGirl L1002, Propmpt typos).
+        [HarmonyPatch(typeof(Item), "CustomStoryGuide_Use", MethodType.Getter)]
+        static class ItemUseStoryGuidePatch
+        {
+            static void Postfix(Item __instance, ref string __result)
+            {
+                if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+                if (!string.IsNullOrEmpty(__result) || __instance == null) return;
+                try
+                {
+                    string name = __instance.ItemName;
+                    if (string.IsNullOrEmpty(name)) return;
+                    int suffix = CurrentPromptLevelSuffix();
+                    string recovered = Tr("StoryGuide/" + name + "PromptUseL" + suffix)
+                        ?? Tr("StoryGuide/" + name + "PromptL" + suffix);
+                    if (!string.IsNullOrEmpty(recovered)) __result = recovered;
+                }
+                catch { }
+            }
+        }
+
+        [HarmonyPatch(typeof(Item), "CustomStoryGuide_Gift", MethodType.Getter)]
+        static class ItemGiftStoryGuidePatch
+        {
+            static void Postfix(Item __instance, ref string __result)
+            {
+                if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+                if (!string.IsNullOrEmpty(__result) || __instance == null) return;
+                try
+                {
+                    Traverse t = Traverse.Create(__instance);
+                    string custom = t.Field("customStoryGuideTerm").GetValue<string>();
+                    string keyName = !string.IsNullOrEmpty(custom) ? custom : __instance.ItemName;
+                    if (string.IsNullOrEmpty(keyName)) return;
+                    int suffix = CurrentPromptLevelSuffix();
+                    string recovered = Tr("StoryGuide/" + keyName + "PromptL" + suffix);
+                    if (!string.IsNullOrEmpty(recovered)) __result = recovered;
+                }
+                catch { }
+            }
+        }
+
+        [HarmonyPatch]
+        static class BottleUseStoryGuidePatch
+        {
+            static bool Prepare() { return AccessTools.TypeByName("MessengerBottle") != null; }
+            static MethodBase TargetMethod()
+            {
+                Type t = AccessTools.TypeByName("MessengerBottle");
+                PropertyInfo p = t != null ? t.GetProperty("CustomStoryGuide_Use") : null;
+                return p != null ? p.GetGetMethod(true) : null;
+            }
+            static void Postfix(object __instance, ref string __result)
+            {
+                if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+                if (!string.IsNullOrEmpty(__result) || __instance == null) return;
+                try
+                {
+                    Traverse t = Traverse.Create(__instance);
+                    int idx = t.Field("m_storyIndex").GetValue<int>();
+                    string name = t.Property("ItemName").GetValue<string>();
+                    if (string.IsNullOrEmpty(name) || idx <= 0) return;
+                    string recovered = Tr("StoryGuide/" + name + "PromptL" + CurrentPromptLevelSuffix() + "_" + idx);
+                    if (!string.IsNullOrEmpty(recovered)) __result = recovered;
+                }
+                catch { }
+            }
+        }
+
+        [HarmonyPatch]
+        static class BottleGiftStoryGuidePatch
+        {
+            static bool Prepare() { return AccessTools.TypeByName("MessengerBottle") != null; }
+            static MethodBase TargetMethod()
+            {
+                Type t = AccessTools.TypeByName("MessengerBottle");
+                PropertyInfo p = t != null ? t.GetProperty("CustomStoryGuide_Gift") : null;
+                return p != null ? p.GetGetMethod(true) : null;
+            }
+            static void Postfix(object __instance, ref string __result)
+            {
+                if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+                if (!string.IsNullOrEmpty(__result) || __instance == null) return;
+                try
+                {
+                    Traverse t = Traverse.Create(__instance);
+                    int idx = t.Field("m_storyIndex").GetValue<int>();
+                    string name = t.Property("ItemName").GetValue<string>();
+                    if (string.IsNullOrEmpty(name) || idx <= 0) return;
+                    string recovered = Tr("StoryGuide/" + name + "PromptL" + CurrentPromptLevelSuffix() + "_" + idx);
+                    if (!string.IsNullOrEmpty(recovered)) __result = recovered;
+                }
+                catch { }
+            }
+        }
+
+        // A16: Fix AddInCachedStoryGuide(ref msg) wiping instead of queueing L99 feather guide.
+        [HarmonyPatch]
+        static class L99FirstTimeFullyTrustFix
+        {
+            static bool Prepare() { return AccessTools.TypeByName("NPCMasterBehavior_Main_L99") != null; }
+            static MethodBase TargetMethod()
+            {
+                return AccessTools.Method(AccessTools.TypeByName("NPCMasterBehavior_Main_L99"), "FirstTimeFullyTrust");
+            }
+            static void Prefix(object __instance, ref string __state)
+            {
+                try { __state = Traverse.Create(__instance).Field("cachedStoryGuide").GetValue<string>() ?? ""; }
+                catch { __state = ""; }
+            }
+            static void Postfix(object __instance, string __state)
+            {
+                if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+                try
+                {
+                    string feather = Tr("StoryGuide/L99GivingFeatherToPlayer_SG");
+                    if (string.IsNullOrEmpty(feather)) return;
+                    string combined = string.IsNullOrEmpty(__state) ? feather : (__state.TrimEnd() + "\n" + feather);
+                    Traverse.Create(__instance).Field("cachedStoryGuide").SetValue(combined);
+                    Plugin.Log.LogInfo("Lore: queued L99GivingFeatherToPlayer_SG cleanly.");
+                }
+                catch { }
+            }
+        }
+
+        [HarmonyPatch]
+        static class L99EstelleFeatherFix
+        {
+            static bool Prepare() { return AccessTools.TypeByName("NPCMasterBehavior_Main_L99_Estelle") != null; }
+            static MethodBase TargetMethod()
+            {
+                Type t = AccessTools.TypeByName("NPCMasterBehavior_Main_L99_Estelle");
+                return t == null ? null : AccessTools.Method(t, "TryParseAIReply");
+            }
+            static void Prefix(object __instance, ref string __state)
+            {
+                __state = null;
+                if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+                try
+                {
+                    Traverse t = Traverse.Create(__instance);
+                    if (!t.Field("isFirstTimeFullyTrust").GetValue<bool>())
+                        __state = t.Field("cachedStoryGuide").GetValue<string>() ?? "";
+                }
+                catch { }
+            }
+            static void Postfix(object __instance, string __state)
+            {
+                if (__state == null || Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
+                try
+                {
+                    Traverse t = Traverse.Create(__instance);
+                    if (!t.Field("isFirstTimeFullyTrust").GetValue<bool>()) return;
+                    string feather = Tr("StoryGuide/L99GivingFeatherToPlayer_SG");
+                    if (string.IsNullOrEmpty(feather)) return;
+                    string combined = string.IsNullOrEmpty(__state) ? feather : (__state.TrimEnd() + "\n" + feather);
+                    t.Field("cachedStoryGuide").SetValue(combined);
+                    Plugin.Log.LogInfo("Lore: queued L99GivingFeatherToPlayer_SG for Estelle cleanly.");
+                }
+                catch { }
+            }
         }
     }
 }

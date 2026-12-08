@@ -27,10 +27,14 @@ namespace AI2UCustomAI
             get { return Store == Steam; }
         }
 
-        // True: the mod ships full native Overtone bindings, enabling local voice on both Steam and itch.io.
+        // True when the mod's native Overtone layer is enabled, or when running on itch.io.
         public static bool LocalVoiceAvailable
         {
-            get { return true; }
+            get
+            {
+                if (!IsSteam) return true;
+                return Plugin.CfgEnabled == null || Plugin.CfgEnabled.Value;
+            }
         }
 
         static string ReadStore()
@@ -55,11 +59,20 @@ namespace AI2UCustomAI
 
         public static void LogSummary()
         {
-            Plugin.Log.LogInfo("Build: " + Store + " - on-device Overtone voice engine restored (0 keys required).");
+            Plugin.Log.LogInfo("Build: " + Store + " - on-device Overtone voice engine available (0 keys required).");
 
-            if (GameTts.Configured)
+            string mode = Plugin.CfgVoiceChoice != null ? (Plugin.CfgVoiceChoice.Value ?? "").ToLowerInvariant() : "local";
+            if (mode == "azure" && GameTts.AzureConfigured)
             {
-                Plugin.Log.LogInfo("Voice: ORIGINAL GAME VOICES are active (Native Overtone on-device TTS - 0 keys needed).");
+                Plugin.Log.LogInfo("Voice: Original Game Azure Neural voices are active.");
+            }
+            else if (mode == "cloud" && GrokTts.Configured)
+            {
+                Plugin.Log.LogInfo("Voice: Custom Cloud TTS provider is active.");
+            }
+            else if (GameTts.Configured)
+            {
+                Plugin.Log.LogInfo("Voice: Original Game on-device Overtone voices are active (0 keys needed).");
             }
             else if (GrokTts.Configured)
             {

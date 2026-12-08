@@ -59,13 +59,13 @@ namespace AI2UCustomAI
         // instead of being named. Same reason GameVocab reflects rather than
         // hardcodes: the two installs are not interchangeable.
         const string Marker = "### Behavioral Directives";
+        const string PersonaMarker = "### Persona";
 
         static bool _scanned;
         static Dictionary<string, string> _bios;
+        static string _eddiePersona;
 
         // Keyed by the identity line so lookup does not depend on block order.
-        // "real catgirl" is Eddie; the rest are matched on a distinctive word
-        // from their own biography.
         static readonly string[,] Keys =
         {
             { "Eddie",   "You are the real catgirl" },
@@ -74,12 +74,69 @@ namespace AI2UCustomAI
             { "Eiona",   "You are Eiona" },
         };
 
+        static string ScrubPlayerToken(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            string p = null;
+            try { p = GlobalSettings.playerName; } catch { }
+            if (string.IsNullOrEmpty(p)) p = "the player";
+            s = s.Replace("player's (Tom)", "player's").Replace("toward (Tom)", "toward " + p)
+                 .Replace("(Tom)", p);
+            return s;
+        }
+
         public static string For(string character)
         {
             Scan();
-            if (_bios == null || character == null) return null;
-            string v;
-            return _bios.TryGetValue(character, out v) ? v : null;
+            if (character == null) return null;
+            string v = null;
+            if (_bios != null) _bios.TryGetValue(character, out v);
+            if (character == "Eddie" && !string.IsNullOrEmpty(_eddiePersona))
+            {
+                v = string.IsNullOrEmpty(v) ? _eddiePersona : (_eddiePersona + "\n" + v);
+            }
+            return ScrubPlayerToken(v);
+        }
+
+        public static string Block(bool compact = false)
+        {
+            if (Identity.IsSummon() || Identity.IsMonster() || Identity.NameFieldBelongsToSomeoneElse())
+                return null;
+            if (FinalDoors.Block() != null)
+                return null;
+            if (Lore.PersonName() == null)
+                return null;
+
+            Communicator c = UnityEngine.Object.FindObjectOfType<Communicator>();
+            string who = null;
+            try
+            {
+                if (c != null)
+                {
+                    object idObj = HarmonyLib.Traverse.Create(c).Field("currentCharacterID").GetValue();
+                    string idStr = idObj != null ? idObj.ToString() : "";
+                    if (idStr == "FinalDoorEddieRedLine") return null;
+                    if (idStr.IndexOf("Eddie", StringComparison.Ordinal) >= 0) who = "Eddie";
+                    else if (idStr.IndexOf("Elysia", StringComparison.Ordinal) >= 0) who = "Elysia";
+                    else if (idStr.IndexOf("Estelle", StringComparison.Ordinal) >= 0) who = "Estelle";
+                    else if (idStr.IndexOf("Eiona", StringComparison.Ordinal) >= 0) who = "Eiona";
+                }
+            }
+            catch { }
+
+            string raw = For(who);
+            if (string.IsNullOrEmpty(raw)) return null;
+            if (!compact) return raw;
+
+            string[] lines = raw.Split('\n');
+            if (lines.Length <= 5) return raw;
+            List<string> shortLines = new List<string>(5);
+            for (int i = 0; i < lines.Length && shortLines.Count < 5; i++)
+            {
+                string l = lines[i].Trim();
+                if (l.Length > 0) shortLines.Add(l);
+            }
+            return string.Join("\n", shortLines.ToArray());
         }
 
         public static int Count { get { Scan(); return _bios == null ? 0 : _bios.Count; } }
@@ -99,11 +156,13 @@ namespace AI2UCustomAI
                     string text = ReadAscii(files[i]);
                     if (text == null || text.IndexOf(Marker, StringComparison.Ordinal) < 0) continue;
                     Parse(text);
-                    if (_bios != null && _bios.Count > 0)
+                    if (_eddiePersona == null) ParseEddiePersona(text);
+                    if ((_bios != null && _bios.Count > 0) || _eddiePersona != null)
                     {
-                        Plugin.Log.LogInfo("Bios: " + _bios.Count + " authored character biograph"
-                            + (_bios.Count == 1 ? "y" : "ies") + " read from "
-                            + Path.GetFileName(files[i]) + ".");
+                        Plugin.Log.LogInfo("Bios: " + (_bios != null ? _bios.Count : 0) + " authored character biograph"
+                            + ((_bios != null && _bios.Count == 1) ? "y" : "ies")
+                            + (_eddiePersona != null ? " + Eddie ### Persona" : "")
+                            + " read from " + Path.GetFileName(files[i]) + ".");
                         return;
                     }
                 }
@@ -162,6 +221,33 @@ namespace AI2UCustomAI
             }
 
             if (found.Count > 0) _bios = found;
+        }
+
+        static void ParseEddiePersona(string text)
+        {
+            int pAt = text.IndexOf(PersonaMarker, StringComparison.Ordinal);
+            if (pAt < 0) return;
+            pAt += PersonaMarker.Length;
+
+            int end = text.IndexOf("###", pAt, StringComparison.Ordinal);
+            if (end < 0 || end - pAt > 4000) end = Math.Min(text.Length, pAt + 4000);
+
+            string section = Utf8(text.Substring(pAt, end - pAt));
+            if (section.IndexOf("You are Eddie", StringComparison.Ordinal) < 0) return;
+
+            string[] lines = section.Split('\n');
+            List<string> kept = new List<string>();
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length < 8 || line[0] != '-') continue;
+                // Skip runtime formatting template placeholders ({0}, {1}, {2}) and test-harness door lines.
+                if (line.IndexOf("{0}", StringComparison.Ordinal) >= 0
+                    || line.IndexOf("{1}", StringComparison.Ordinal) >= 0
+                    || line.IndexOf("{2}", StringComparison.Ordinal) >= 0) continue;
+                kept.Add(line);
+            }
+            if (kept.Count > 0) _eddiePersona = string.Join("\n", kept.ToArray());
         }
 
         static void Absorb(Dictionary<string, string> found, string section)

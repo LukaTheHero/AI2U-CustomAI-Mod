@@ -70,6 +70,7 @@ namespace AI2UCustomAI
         internal const string ProbeField = "testing_their_reaction";
 
         static int _lastLevel = -1;
+        static int _lastEpoch = -1;
 
         // How many clearance steps SHE has granted on this level. Kept for the
         // log and the panel only - it is no longer a gate.
@@ -99,8 +100,9 @@ namespace AI2UCustomAI
             try { lv = GameManager.CurrentLevel; }
             catch (Exception) { return; }
 
-            if (lv == _lastLevel) return;
+            if (lv == _lastLevel && Plugin.SessionEpoch == _lastEpoch) return;
             _lastLevel = lv;
+            _lastEpoch = Plugin.SessionEpoch;
             _clearanceGrants = 0;
         }
 
@@ -430,6 +432,8 @@ namespace AI2UCustomAI
         // intent.
         public static string Block()
         {
+            if (!Murder.SpeakerIsMainCharacter() || Identity.IsSummon() || Identity.IsMonster())
+                return null;
             StringBuilder sb = new StringBuilder();
 
             // Ending acts are deliberately excluded here even when they are
@@ -1035,12 +1039,13 @@ namespace AI2UCustomAI
             return t == null ? null : AccessTools.Method(t, "OnTriggerEnter");
         }
 
-        static void Prefix(object __instance)
+        static void Prefix(object __instance, Component collider)
         {
             try
             {
-                // Not gated on Canalpa.Active - see BetrayalEndingPatch.
+                if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
                 if (Plugin.CfgCanalpaBetrayal == null || !Plugin.CfgCanalpaBetrayal.Value) return;
+                if (collider == null || !collider.CompareTag("Player")) return;
 
                 Traverse t = Traverse.Create(__instance);
                 if (!t.Field("witchFollowing").GetValue<bool>()) return;

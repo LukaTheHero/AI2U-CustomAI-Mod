@@ -96,6 +96,9 @@ namespace AI2UCustomAI
                     return false;
                 }
 
+                if (float.IsNaN(target) || float.IsInfinity(target)) return false;
+                target = Mathf.Clamp(target, -100f, 100f);
+
                 int delta = Mathf.RoundToInt(target - cur.Value);
                 if (delta == 0) return true;
 
@@ -546,6 +549,7 @@ namespace AI2UCustomAI
     {
         public static bool Prefix(PlayerProperty __instance, int value)
         {
+            if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return true;
             if (!Cheats.InvincibleOn) return true;
             return value >= __instance.Health;
         }
@@ -581,6 +585,7 @@ namespace AI2UCustomAI
 
         public static bool Prefix()
         {
+            if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return true;
             return !Cheats.InvincibleOn;
         }
     }
@@ -623,27 +628,23 @@ namespace AI2UCustomAI
 
         public static bool Prefix(object __instance, string itemName)
         {
+            if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return true;
+
             try
             {
                 Traverse t = Traverse.Create(__instance);
 
-                // Delivering an item fires OnAddingItem, which adds the name to a
-                // ten-second justGotItems window and sends her an "item get" prompt
-                // (NPCMasterBehavior_Main_Config.cs:445,456). If that reply names the
-                // same object again, without this check it arrives twice. The working
-                // level overrides guard exactly this way, on the raw name, before the
-                // cleaning step (NPCMasterBehavior_Main_L1.cs:316).
                 List<string> justGot = t.Field("justGotItems").GetValue<List<string>>();
                 if (justGot != null && justGot.Contains(itemName)) return false;
 
                 string cleaned = t.Method("ReceiveItemNameCheck", new object[] { itemName })
                                   .GetValue<string>();
                 if (string.IsNullOrEmpty(cleaned)) return false;
+                if (justGot != null && justGot.Contains(cleaned)) return false;
 
+                // ReceiveItemUINoticeMessage already removes one copy from npcInv
+                // when present and notifies addItemEvent; do not remove twice.
                 t.Method("ReceiveItemUINoticeMessage", new object[] { cleaned }).GetValue();
-
-                Inventory npcInv = t.Field("npcProperty").Property<Inventory>("NPCInventory").Value;
-                if (npcInv != null && npcInv.ContainsItem(cleaned)) npcInv.RemoveItem(cleaned);
 
                 Plugin.Log.LogInfo("Atrium gift: delivered \"" + cleaned + "\".");
             }

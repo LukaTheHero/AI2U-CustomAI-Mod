@@ -173,20 +173,24 @@ namespace AI2UCustomAI
         // Levels are separate playthroughs of separate characters; carrying a
         // spent 5x across a level change would ration a budget that the new
         // character never spent.
+        static int _lastEpoch = -1;
+
         static void CheckLevelReset()
         {
             int cur;
             try { cur = GameManager.CurrentLevel; }
             catch (Exception) { return; }
 
-            if (cur == _level) return;
+            if (cur == _level && Plugin.SessionEpoch == _lastEpoch) return;
             _level = cur;
+            _lastEpoch = Plugin.SessionEpoch;
             _turn = 0;
             _lastApplied = 0;
             _lastBreakdown = null;
             _lastTotal = 0;
             _onceGoodSpent = false;
             _onceBadSpent = false;
+            _snapSaved = false;
             for (int i = 0; i < LastUsedGood.Length; i++)
             {
                 LastUsedGood[i] = -999;
@@ -248,8 +252,8 @@ namespace AI2UCustomAI
                 sb.Append(pat).Append(" out of ").Append(PatienceMax).Append(".\n");
                 sb.Append("- Every turn you are NOT annoyed, furious or extremely furious, it "
                     + "recovers a little on its own.\n");
-                sb.Append("- It only drains while you are angry AND you do not trust the player "
-                    + "much. Being angry at someone you trust does not spend it.\n");
+                sb.Append("- It only drains while you are angry AND your trust is below 30 (\"Kinda\"). "
+                    + "Being angry at someone you deeply trust does not spend it.\n");
                 sb.Append("- If it reaches zero while you are still angry, you WILL act on it, "
                     + "and that is not something you can take back. Low patience plus fury means "
                     + "you start threatening or worse, even at high trust.\n");
@@ -464,6 +468,36 @@ namespace AI2UCustomAI
         // Which frame the last reply was applied on, impact or not - the
         // breakdown uses it to label a change "(game)" versus "(game event)".
         static int _replyFrame = -1;
+        static bool _snapSaved;
+        static int _snapTurn;
+        static bool _snapOnceGood, _snapOnceBad;
+        static readonly int[] _snapGood = new int[4];
+        static readonly int[] _snapBad = new int[4];
+
+        static void SaveSnapshot()
+        {
+            _snapTurn = _turn;
+            _snapOnceGood = _onceGoodSpent;
+            _snapOnceBad = _onceBadSpent;
+            Array.Copy(LastUsedGood, _snapGood, 4);
+            Array.Copy(LastUsedBad, _snapBad, 4);
+            _snapSaved = true;
+        }
+
+        internal static void RollbackIfResent()
+        {
+            if (!_snapSaved) return;
+            _snapSaved = false;
+            _impactArmed = false;
+            _impactValue = 0;
+            _impactLabel = null;
+            _turn = _snapTurn;
+            _onceGoodSpent = _snapOnceGood;
+            _onceBadSpent = _snapOnceBad;
+            Array.Copy(_snapGood, LastUsedGood, 4);
+            Array.Copy(_snapBad, LastUsedBad, 4);
+            Plugin.Log.LogInfo("Feelings: rolled back core-memory cooldown because the engine rejected and resent the turn.");
+        }
 
         internal static bool IsReplyFrame()
         {
@@ -476,6 +510,7 @@ namespace AI2UCustomAI
             if (reactions == null) return;
 
             CheckLevelReset();
+            SaveSnapshot();
             _turn++;
 
             string patWord = null;
@@ -737,6 +772,7 @@ namespace AI2UCustomAI
     {
         static void Prefix(ref int trustValueChange)
         {
+            if (Plugin.CfgEnabled == null || !Plugin.CfgEnabled.Value) return;
             try
             {
                 if (Cheats.BypassTrustPipeline) return;

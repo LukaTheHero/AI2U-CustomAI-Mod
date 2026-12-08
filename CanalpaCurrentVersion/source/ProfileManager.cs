@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using BepInEx;
+using BepInEx.Configuration;
 using UnityEngine;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -32,7 +33,18 @@ namespace AI2UCustomAI
             }
 
             string path = GetProfilePath(CurrentProfile);
-            if (!File.Exists(path))
+            bool needsSeed = !File.Exists(path);
+            if (!needsSeed)
+            {
+                try
+                {
+                    JObject existing = JObject.Parse(File.ReadAllText(path));
+                    JObject s = existing["strings"] as JObject;
+                    if (s == null || s.Count == 0) needsSeed = true;
+                }
+                catch { needsSeed = true; }
+            }
+            if (needsSeed)
             {
                 SaveProfile(CurrentProfile);
             }
@@ -95,6 +107,9 @@ namespace AI2UCustomAI
                 if (Plugin.CfgGameVoiceKey != null) strings["GameVoiceKey"] = Plugin.CfgGameVoiceKey.Value ?? "";
                 if (Plugin.CfgGameVoiceRegion != null) strings["GameVoiceRegion"] = Plugin.CfgGameVoiceRegion.Value ?? "";
                 if (Plugin.CfgVoiceChoice != null) strings["VoiceChoice"] = Plugin.CfgVoiceChoice.Value ?? "";
+                if (Plugin.CfgDifficulty != null) strings["Difficulty"] = Plugin.CfgDifficulty.Value ?? "Normal";
+                if (Plugin.CfgPromptProfile != null) strings["PromptProfile"] = Plugin.CfgPromptProfile.Value ?? "Auto";
+                if (Plugin.CfgSystemPlacement != null) strings["SystemPlacement"] = Plugin.CfgSystemPlacement.Value ?? "Consolidated";
 
                 if (Voices.Names != null)
                 {
@@ -128,6 +143,19 @@ namespace AI2UCustomAI
                         tuneObj[Voices.Names[i]] = t;
                     }
                     root["azure_character_tuning"] = tuneObj;
+
+                    // Local/Custom Cloud TTS per-character pitch and speed (6.0).
+                    JObject customTuneObj = new JObject();
+                    for (int i = 0; i < Voices.Names.Length; i++)
+                    {
+                        JObject t = new JObject();
+                        var pe = Voices.PitchEntry(Voices.Names[i]);
+                        var se = Voices.SpeedEntry(Voices.Names[i]);
+                        t["pitch"] = pe != null ? (pe.Value ?? "") : "";
+                        t["speed"] = se != null ? (se.Value ?? "") : "";
+                        customTuneObj[Voices.Names[i]] = t;
+                    }
+                    root["custom_character_tuning"] = customTuneObj;
                 }
 
                 // Ints
@@ -137,6 +165,7 @@ namespace AI2UCustomAI
                 if (Plugin.CfgHistoryMaxTokens != null) ints["HistoryMaxTokens"] = Plugin.CfgHistoryMaxTokens.Value;
                 if (Plugin.CfgGrokSampleRate != null) ints["GrokSampleRate"] = Plugin.CfgGrokSampleRate.Value;
                 if (Plugin.CfgCustomFavorabilityPercent != null) ints["CustomFavorabilityPercent"] = Plugin.CfgCustomFavorabilityPercent.Value;
+                if (Plugin.CfgRequestTimeoutSeconds != null) ints["RequestTimeoutSeconds"] = Plugin.CfgRequestTimeoutSeconds.Value;
 
                 // Floats
                 if (Plugin.CfgTemperature != null) floats["Temperature"] = Plugin.CfgTemperature.Value;
@@ -174,6 +203,18 @@ namespace AI2UCustomAI
                 if (Plugin.CfgSpeakActions != null) bools["SpeakActions"] = Plugin.CfgSpeakActions.Value;
                 if (Plugin.CfgBlockGameAi != null) bools["BlockGameAi"] = Plugin.CfgBlockGameAi.Value;
                 if (Plugin.CfgOwnExtras != null) bools["OwnExtras"] = Plugin.CfgOwnExtras.Value;
+                if (Plugin.CfgAllowSelfSignedHttps != null) bools["AllowSelfSignedHttps"] = Plugin.CfgAllowSelfSignedHttps.Value;
+                if (Plugin.CfgSyncTextWithVoice != null) bools["SyncTextWithVoice"] = Plugin.CfgSyncTextWithVoice.Value;
+                if (Plugin.CfgShowSecondaryVoices != null) bools["ShowSecondaryVoices"] = Plugin.CfgShowSecondaryVoices.Value;
+#if CANALPA
+                if (Plugin.CfgCanalpaMode != null) bools["CanalpaMode"] = Plugin.CfgCanalpaMode.Value;
+                if (Plugin.CfgCanalpaSecretRoom != null) bools["CanalpaSecretRoom"] = Plugin.CfgCanalpaSecretRoom.Value;
+                if (Plugin.CfgCanalpaBasement != null) bools["CanalpaBasement"] = Plugin.CfgCanalpaBasement.Value;
+                if (Plugin.CfgCanalpaClearance != null) bools["CanalpaClearance"] = Plugin.CfgCanalpaClearance.Value;
+                if (Plugin.CfgCanalpaHiddenIsland != null) bools["CanalpaHiddenIsland"] = Plugin.CfgCanalpaHiddenIsland.Value;
+                if (Plugin.CfgCanalpaWillingEnd != null) bools["CanalpaWillingEnd"] = Plugin.CfgCanalpaWillingEnd.Value;
+                if (Plugin.CfgCanalpaBetrayal != null) bools["CanalpaBetrayal"] = Plugin.CfgCanalpaBetrayal.Value;
+#endif
 
                 root["strings"] = strings;
                 root["ints"] = ints;
@@ -232,6 +273,9 @@ namespace AI2UCustomAI
                     if (strings["GameVoiceKey"] != null && Plugin.CfgGameVoiceKey != null) Plugin.CfgGameVoiceKey.Value = (string)strings["GameVoiceKey"];
                     if (strings["GameVoiceRegion"] != null && Plugin.CfgGameVoiceRegion != null) Plugin.CfgGameVoiceRegion.Value = (string)strings["GameVoiceRegion"];
                     if (strings["VoiceChoice"] != null && Plugin.CfgVoiceChoice != null) Plugin.CfgVoiceChoice.Value = (string)strings["VoiceChoice"];
+                    if (strings["Difficulty"] != null && Plugin.CfgDifficulty != null) Plugin.CfgDifficulty.Value = (string)strings["Difficulty"];
+                    if (strings["PromptProfile"] != null && Plugin.CfgPromptProfile != null) Plugin.CfgPromptProfile.Value = (string)strings["PromptProfile"];
+                    if (strings["SystemPlacement"] != null && Plugin.CfgSystemPlacement != null) Plugin.CfgSystemPlacement.Value = (string)strings["SystemPlacement"];
                 }
 
                 JObject vObj = root["character_voices"] as JObject;
@@ -293,60 +337,83 @@ namespace AI2UCustomAI
                         if (pe != null) pe.Value = TuningText(t, "pitch");
                         if (se != null) se.Value = TuningText(t, "speed");
                     }
+
+                    JObject customTuneObj = root["custom_character_tuning"] as JObject;
+                    for (int i = 0; i < Voices.Names.Length; i++)
+                    {
+                        JObject t = customTuneObj != null ? customTuneObj[Voices.Names[i]] as JObject : null;
+                        var pe = Voices.PitchEntry(Voices.Names[i]);
+                        var se = Voices.SpeedEntry(Voices.Names[i]);
+                        if (pe != null) pe.Value = TuningText(t, "pitch");
+                        if (se != null) se.Value = TuningText(t, "speed");
+                    }
                 }
 
                 JObject ints = root["ints"] as JObject;
                 if (ints != null)
                 {
-                    if (ints["MaxTokens"] != null && Plugin.CfgMaxTokens != null) Plugin.CfgMaxTokens.Value = (int)ints["MaxTokens"];
-                    if (ints["ReplyWordLimit"] != null && Plugin.CfgReplyWordLimit != null) Plugin.CfgReplyWordLimit.Value = (int)ints["ReplyWordLimit"];
-                    if (ints["Retries"] != null && Plugin.CfgRetries != null) Plugin.CfgRetries.Value = (int)ints["Retries"];
-                    if (ints["HistoryMaxTokens"] != null && Plugin.CfgHistoryMaxTokens != null) Plugin.CfgHistoryMaxTokens.Value = (int)ints["HistoryMaxTokens"];
-                    if (ints["GrokSampleRate"] != null && Plugin.CfgGrokSampleRate != null) Plugin.CfgGrokSampleRate.Value = (int)ints["GrokSampleRate"];
-                    if (ints["CustomFavorabilityPercent"] != null && Plugin.CfgCustomFavorabilityPercent != null) Plugin.CfgCustomFavorabilityPercent.Value = (int)ints["CustomFavorabilityPercent"];
+                    ReadInt(ints, "MaxTokens", Plugin.CfgMaxTokens, 0, int.MaxValue);
+                    ReadInt(ints, "ReplyWordLimit", Plugin.CfgReplyWordLimit, 0, int.MaxValue);
+                    ReadInt(ints, "Retries", Plugin.CfgRetries, 0, int.MaxValue);
+                    ReadInt(ints, "HistoryMaxTokens", Plugin.CfgHistoryMaxTokens, 1024, int.MaxValue);
+                    ReadInt(ints, "GrokSampleRate", Plugin.CfgGrokSampleRate, 8000, int.MaxValue);
+                    ReadInt(ints, "CustomFavorabilityPercent", Plugin.CfgCustomFavorabilityPercent, -500, 500);
+                    ReadInt(ints, "RequestTimeoutSeconds", Plugin.CfgRequestTimeoutSeconds, 10, 180);
                 }
 
                 JObject floats = root["floats"] as JObject;
                 if (floats != null)
                 {
-                    if (floats["Temperature"] != null && Plugin.CfgTemperature != null) Plugin.CfgTemperature.Value = (float)floats["Temperature"];
-                    if (floats["GrokSpeed"] != null && Plugin.CfgGrokSpeed != null) Plugin.CfgGrokSpeed.Value = (float)floats["GrokSpeed"];
-                    if (floats["TtsVolume"] != null && Plugin.CfgTtsVolume != null) Plugin.CfgTtsVolume.Value = (float)floats["TtsVolume"];
+                    ReadFloat(floats, "Temperature", Plugin.CfgTemperature, 0f, 2f);
+                    ReadFloat(floats, "GrokSpeed", Plugin.CfgGrokSpeed, 0.25f, 4f);
+                    ReadFloat(floats, "TtsVolume", Plugin.CfgTtsVolume, 0f, 3f);
                 }
 
                 JObject bools = root["bools"] as JObject;
                 if (bools != null)
                 {
-                    if (bools["Enabled"] != null && Plugin.CfgEnabled != null) Plugin.CfgEnabled.Value = (bool)bools["Enabled"];
-                    if (bools["LogPayloads"] != null && Plugin.CfgLogPayloads != null) Plugin.CfgLogPayloads.Value = (bool)bools["LogPayloads"];
-                    if (bools["HideReasoning"] != null && Plugin.CfgHideReasoning != null) Plugin.CfgHideReasoning.Value = (bool)bools["HideReasoning"];
-                    if (bools["JsonMode"] != null && Plugin.CfgJsonMode != null) Plugin.CfgJsonMode.Value = (bool)bools["JsonMode"];
-                    if (bools["LocalModelMode"] != null && Plugin.CfgLocalModelMode != null) Plugin.CfgLocalModelMode.Value = (bool)bools["LocalModelMode"];
-                    if (bools["ClampValues"] != null && Plugin.CfgClampValues != null) Plugin.CfgClampValues.Value = (bool)bools["ClampValues"];
-                    if (bools["AiCanMurder"] != null && Plugin.CfgAiCanMurder != null) Plugin.CfgAiCanMurder.Value = (bool)bools["AiCanMurder"];
-                    if (bools["TestKillPhraseActive"] != null && Plugin.CfgTestKillPhraseActive != null) Plugin.CfgTestKillPhraseActive.Value = (bool)bools["TestKillPhraseActive"];
-                    if (bools["OocEnabled"] != null && Plugin.CfgOocEnabled != null) Plugin.CfgOocEnabled.Value = (bool)bools["OocEnabled"];
-                    if (bools["TimeskipEnabled"] != null && Plugin.CfgTimeskipEnabled != null) Plugin.CfgTimeskipEnabled.Value = (bool)bools["TimeskipEnabled"];
-                    if (bools["ActionsAreReal"] != null && Plugin.CfgActionsAreReal != null) Plugin.CfgActionsAreReal.Value = (bool)bools["ActionsAreReal"];
-                    if (bools["LoreInjection"] != null && Plugin.CfgLoreInjection != null) Plugin.CfgLoreInjection.Value = (bool)bools["LoreInjection"];
-                    if (bools["SendMechanics"] != null && Plugin.CfgSendMechanics != null) Plugin.CfgSendMechanics.Value = (bool)bools["SendMechanics"];
-                    if (bools["SendFeelings"] != null && Plugin.CfgSendFeelings != null) Plugin.CfgSendFeelings.Value = (bool)bools["SendFeelings"];
-                    if (bools["LetHerTemper"] != null && Plugin.CfgLetHerTemper != null) Plugin.CfgLetHerTemper.Value = (bool)bools["LetHerTemper"];
-                    if (bools["WarningShock"] != null && Plugin.CfgWarningShock != null) Plugin.CfgWarningShock.Value = (bool)bools["WarningShock"];
-                    if (bools["StuckRecovery"] != null && Plugin.CfgStuckRecovery != null) Plugin.CfgStuckRecovery.Value = (bool)bools["StuckRecovery"];
-                    if (bools["HardDifficulty"] != null && Plugin.CfgHardDifficulty != null) Plugin.CfgHardDifficulty.Value = (bool)bools["HardDifficulty"];
-                    if (bools["CustomFavorability"] != null && Plugin.CfgCustomFavorability != null) Plugin.CfgCustomFavorability.Value = (bool)bools["CustomFavorability"];
-                    if (bools["ForceLocalVoice"] != null && Plugin.CfgForceLocalVoice != null) Plugin.CfgForceLocalVoice.Value = (bool)bools["ForceLocalVoice"];
-                    if (bools["GameVoice"] != null && Plugin.CfgGameVoice != null) Plugin.CfgGameVoice.Value = (bool)bools["GameVoice"];
-                    if (bools["AzureExpressive"] != null && Plugin.CfgAzureExpressive != null) Plugin.CfgAzureExpressive.Value = (bool)bools["AzureExpressive"];
-                    if (bools["AzureOriginalTuning"] != null && Plugin.CfgAzureOriginalTuning != null) Plugin.CfgAzureOriginalTuning.Value = (bool)bools["AzureOriginalTuning"];
-                    if (bools["GrokEnabled"] != null && Plugin.CfgGrokEnabled != null) Plugin.CfgGrokEnabled.Value = (bool)bools["GrokEnabled"];
-                    if (bools["GrokNormalize"] != null && Plugin.CfgGrokNormalize != null) Plugin.CfgGrokNormalize.Value = (bool)bools["GrokNormalize"];
-                    if (bools["TtsNormalize"] != null && Plugin.CfgTtsNormalize != null) Plugin.CfgTtsNormalize.Value = (bool)bools["TtsNormalize"];
-                    if (bools["OpenRouterAllowFallback"] != null && Plugin.CfgOpenRouterAllowFallback != null) Plugin.CfgOpenRouterAllowFallback.Value = (bool)bools["OpenRouterAllowFallback"];
-                    if (bools["SpeakActions"] != null && Plugin.CfgSpeakActions != null) Plugin.CfgSpeakActions.Value = (bool)bools["SpeakActions"];
-                    if (bools["BlockGameAi"] != null && Plugin.CfgBlockGameAi != null) Plugin.CfgBlockGameAi.Value = (bool)bools["BlockGameAi"];
-                    if (bools["OwnExtras"] != null && Plugin.CfgOwnExtras != null) Plugin.CfgOwnExtras.Value = (bool)bools["OwnExtras"];
+                    ReadBool(bools, "Enabled", Plugin.CfgEnabled);
+                    ReadBool(bools, "LogPayloads", Plugin.CfgLogPayloads);
+                    ReadBool(bools, "HideReasoning", Plugin.CfgHideReasoning);
+                    ReadBool(bools, "JsonMode", Plugin.CfgJsonMode);
+                    ReadBool(bools, "LocalModelMode", Plugin.CfgLocalModelMode);
+                    ReadBool(bools, "ClampValues", Plugin.CfgClampValues);
+                    ReadBool(bools, "AiCanMurder", Plugin.CfgAiCanMurder);
+                    ReadBool(bools, "TestKillPhraseActive", Plugin.CfgTestKillPhraseActive);
+                    ReadBool(bools, "OocEnabled", Plugin.CfgOocEnabled);
+                    ReadBool(bools, "TimeskipEnabled", Plugin.CfgTimeskipEnabled);
+                    ReadBool(bools, "ActionsAreReal", Plugin.CfgActionsAreReal);
+                    ReadBool(bools, "LoreInjection", Plugin.CfgLoreInjection);
+                    ReadBool(bools, "SendMechanics", Plugin.CfgSendMechanics);
+                    ReadBool(bools, "SendFeelings", Plugin.CfgSendFeelings);
+                    ReadBool(bools, "LetHerTemper", Plugin.CfgLetHerTemper);
+                    ReadBool(bools, "WarningShock", Plugin.CfgWarningShock);
+                    ReadBool(bools, "StuckRecovery", Plugin.CfgStuckRecovery);
+                    ReadBool(bools, "HardDifficulty", Plugin.CfgHardDifficulty);
+                    ReadBool(bools, "CustomFavorability", Plugin.CfgCustomFavorability);
+                    ReadBool(bools, "ForceLocalVoice", Plugin.CfgForceLocalVoice);
+                    ReadBool(bools, "GameVoice", Plugin.CfgGameVoice);
+                    ReadBool(bools, "AzureExpressive", Plugin.CfgAzureExpressive);
+                    ReadBool(bools, "AzureOriginalTuning", Plugin.CfgAzureOriginalTuning);
+                    ReadBool(bools, "GrokEnabled", Plugin.CfgGrokEnabled);
+                    ReadBool(bools, "GrokNormalize", Plugin.CfgGrokNormalize);
+                    ReadBool(bools, "TtsNormalize", Plugin.CfgTtsNormalize);
+                    ReadBool(bools, "OpenRouterAllowFallback", Plugin.CfgOpenRouterAllowFallback);
+                    ReadBool(bools, "SpeakActions", Plugin.CfgSpeakActions);
+                    ReadBool(bools, "BlockGameAi", Plugin.CfgBlockGameAi);
+                    ReadBool(bools, "OwnExtras", Plugin.CfgOwnExtras);
+                    ReadBool(bools, "AllowSelfSignedHttps", Plugin.CfgAllowSelfSignedHttps);
+                    ReadBool(bools, "SyncTextWithVoice", Plugin.CfgSyncTextWithVoice);
+                    ReadBool(bools, "ShowSecondaryVoices", Plugin.CfgShowSecondaryVoices);
+#if CANALPA
+                    ReadBool(bools, "CanalpaMode", Plugin.CfgCanalpaMode);
+                    ReadBool(bools, "CanalpaSecretRoom", Plugin.CfgCanalpaSecretRoom);
+                    ReadBool(bools, "CanalpaBasement", Plugin.CfgCanalpaBasement);
+                    ReadBool(bools, "CanalpaClearance", Plugin.CfgCanalpaClearance);
+                    ReadBool(bools, "CanalpaHiddenIsland", Plugin.CfgCanalpaHiddenIsland);
+                    ReadBool(bools, "CanalpaWillingEnd", Plugin.CfgCanalpaWillingEnd);
+                    ReadBool(bools, "CanalpaBetrayal", Plugin.CfgCanalpaBetrayal);
+#endif
                 }
 
                 Plugin.SaveCfg();
@@ -355,6 +422,36 @@ namespace AI2UCustomAI
             {
                 if (Plugin.Log != null) Plugin.Log.LogError("Failed to load Profile " + profileNum + ": " + ex.Message);
             }
+        }
+
+        static void ReadInt(JObject obj, string key, ConfigEntry<int> entry, int min, int max)
+        {
+            if (entry == null) return;
+            JToken tok = obj[key];
+            if (tok == null || tok.Type == JTokenType.Null) return;
+            try { entry.Value = Math.Max(min, Math.Min(max, (int)tok)); } catch { }
+        }
+
+        static void ReadFloat(JObject obj, string key, ConfigEntry<float> entry, float min, float max)
+        {
+            if (entry == null) return;
+            JToken tok = obj[key];
+            if (tok == null || tok.Type == JTokenType.Null) return;
+            try
+            {
+                float v = (float)tok;
+                if (!float.IsNaN(v) && !float.IsInfinity(v))
+                    entry.Value = Mathf.Clamp(v, min, max);
+            }
+            catch { }
+        }
+
+        static void ReadBool(JObject obj, string key, ConfigEntry<bool> entry)
+        {
+            if (entry == null) return;
+            JToken tok = obj[key];
+            if (tok == null || tok.Type == JTokenType.Null) return;
+            try { entry.Value = (bool)tok; } catch { }
         }
     }
 }

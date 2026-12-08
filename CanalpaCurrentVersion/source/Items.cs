@@ -116,7 +116,8 @@ namespace AI2UCustomAI
                     if (slot == null) continue;
                     object item = Traverse.Create(slot).Property("Item").GetValue();
                     if (item == null) continue;
-                    Add(names, Traverse.Create(item).Property("ItemName").GetValue<string>());
+                    Traverse it = Traverse.Create(item);
+                    Add(names, it.Property("ItemName").GetValue<string>());
                 }
             }
             catch (Exception e)
@@ -124,6 +125,52 @@ namespace AI2UCustomAI
                 Plugin.Log.LogWarning("Could not read her inventory: " + e.Message);
             }
             return names;
+        }
+
+        // Pair of (canonical ItemName, LocalizedItemName) so non-English model
+        // outputs resolve cleanly back to canonical ItemName for the engine.
+        static List<KeyValuePair<string, string>> ItemAliases(bool carriedOnly)
+        {
+            List<KeyValuePair<string, string>> list = new List<KeyValuePair<string, string>>();
+            try
+            {
+                object p = Property();
+                if (p == null) return list;
+
+                if (carriedOnly)
+                {
+                    object inv = Traverse.Create(p).Property("NPCInventory").GetValue();
+                    IList slots = inv != null ? Traverse.Create(inv).Property("Slots").GetValue() as IList : null;
+                    if (slots == null) return list;
+                    foreach (object slot in slots)
+                    {
+                        if (slot == null) continue;
+                        object item = Traverse.Create(slot).Property("Item").GetValue();
+                        if (item == null) continue;
+                        Traverse it = Traverse.Create(item);
+                        string en = it.Property("ItemName").GetValue<string>();
+                        string loc = it.Property("LocalizedItemName").GetValue<string>();
+                        if (!string.IsNullOrEmpty(en))
+                            list.Add(new KeyValuePair<string, string>(en.Trim(), string.IsNullOrEmpty(loc) ? en.Trim() : loc.Trim()));
+                    }
+                    return list;
+                }
+
+                object lib = Traverse.Create(p).Field("itemLibrary").GetValue();
+                IDictionary d = lib != null ? Traverse.Create(lib).Property("Library").GetValue() as IDictionary : null;
+                if (d == null) return list;
+                foreach (object key in d.Keys)
+                {
+                    if (key == null) continue;
+                    Traverse kt = Traverse.Create(key);
+                    string en = kt.Property("ItemName").GetValue<string>();
+                    string loc = kt.Property("LocalizedItemName").GetValue<string>();
+                    if (!string.IsNullOrEmpty(en))
+                        list.Add(new KeyValuePair<string, string>(en.Trim(), string.IsNullOrEmpty(loc) ? en.Trim() : loc.Trim()));
+                }
+            }
+            catch { }
+            return list;
         }
 
         // Every item this level knows about, used only to resolve a wordy gift
@@ -294,6 +341,21 @@ namespace AI2UCustomAI
         // outrank the level library - when she is holding a Wooden Stick and
         // says "stick", she means the one in her hand - and among equals the
         // longer (more specific) name wins, mirroring Resolve.
+        static readonly string[] QuestKeywords =
+        {
+            "key", "drive", "card", "code", "password", "necklace", "potion",
+            "scroll", "spell", "crystal", "scale", "feather", "artifact", "core"
+        };
+
+        static bool IsQuestItem(string itemName)
+        {
+            if (string.IsNullOrEmpty(itemName)) return false;
+            string low = itemName.ToLowerInvariant();
+            for (int i = 0; i < QuestKeywords.Length; i++)
+                if (low.IndexOf(QuestKeywords[i], StringComparison.Ordinal) >= 0) return true;
+            return false;
+        }
+
         static string ResolveShort(string name)
         {
             string best = null;
@@ -306,11 +368,12 @@ namespace AI2UCustomAI
             for (int i = 0; i < pool.Count; i++)
             {
                 string cand = pool[i];
+                bool isCarried = i < carried.Count;
+                if (!isCarried && IsQuestItem(cand)) continue;
                 if (cand.Length > MaxNameLength) continue;
                 if (string.Equals(cand, name, StringComparison.OrdinalIgnoreCase)) continue;
                 if (!WordInside(cand, name) && !WordInside(name, cand)) continue;
 
-                bool isCarried = i < carried.Count;
                 if (best == null
                     || (isCarried && !bestCarried)
                     || (isCarried == bestCarried && cand.Length > best.Length))
@@ -337,16 +400,17 @@ namespace AI2UCustomAI
             if (s == null) return "";
             string v = s.Trim().Trim('"', '\'', '[', ']', '{', '}', '(', ')', '.', '!').Trim();
 
-            // The engine splits on "giving" and keeps the far side; do it here
-            // so a phrase like "giving_to_player: Tomato" does not survive as
-            // half a field name.
-            int g = v.IndexOf("giving", StringComparison.OrdinalIgnoreCase);
-            if (g >= 0)
+            // Strip "giving_to_player:" or leading "giving:" without mangling legitimate item names like "Thanksgiving Pie".
+            int gtp = v.IndexOf("giving_to_player", StringComparison.OrdinalIgnoreCase);
+            if (gtp >= 0)
             {
-                string tail = v.Substring(g + "giving".Length);
-                tail = tail.TrimStart('_', ' ', ':', '-');
-                if (tail.StartsWith("to_player", StringComparison.OrdinalIgnoreCase))
-                    tail = tail.Substring("to_player".Length);
+                v = v.Substring(gtp + "giving_to_player".Length).TrimStart('_', ' ', ':', '-').Trim();
+            }
+            else if (v.StartsWith("giving:", StringComparison.OrdinalIgnoreCase)
+                  || v.StartsWith("giving ", StringComparison.OrdinalIgnoreCase)
+                  || v.StartsWith("giving_", StringComparison.OrdinalIgnoreCase))
+            {
+                string tail = v.Substring("giving".Length).TrimStart('_', ' ', ':', '-');
                 if (tail.StartsWith("to player", StringComparison.OrdinalIgnoreCase))
                     tail = tail.Substring("to player".Length);
                 v = tail.TrimStart('_', ' ', ':', '-').Trim();
@@ -368,28 +432,41 @@ namespace AI2UCustomAI
         {
             string hay = phrase.ToLowerInvariant();
             string best = null;
+            int bestMatchLen = 0;
 
-            List<string> pool = Carried();
-            foreach (string k in Known()) Add(pool, k);
+            List<KeyValuePair<string, string>> pool = ItemAliases(true);
+            foreach (KeyValuePair<string, string> k in ItemAliases(false))
+                pool.Add(k);
 
             for (int i = 0; i < pool.Count; i++)
             {
-                string cand = pool[i];
-                if (cand.Length > MaxNameLength) continue;
-                if (hay.IndexOf(cand.ToLowerInvariant(), StringComparison.Ordinal) < 0) continue;
-                if (best == null || cand.Length > best.Length) best = cand;
+                string en = pool[i].Key;
+                string loc = pool[i].Value;
+                if (en.Length > MaxNameLength) continue;
+                if (hay.IndexOf(en.ToLowerInvariant(), StringComparison.Ordinal) >= 0)
+                {
+                    if (en.Length > bestMatchLen) { best = en; bestMatchLen = en.Length; }
+                }
+                if (!string.IsNullOrEmpty(loc) && hay.IndexOf(loc.ToLowerInvariant(), StringComparison.Ordinal) >= 0)
+                {
+                    if (loc.Length > bestMatchLen) { best = en; bestMatchLen = loc.Length; }
+                }
             }
             return best;
         }
 
         static string Canonical(string name)
         {
-            List<string> pool = Carried();
-            foreach (string k in Known()) Add(pool, k);
+            List<KeyValuePair<string, string>> pool = ItemAliases(true);
+            foreach (KeyValuePair<string, string> k in ItemAliases(false))
+                pool.Add(k);
 
             for (int i = 0; i < pool.Count; i++)
-                if (string.Equals(pool[i], name, StringComparison.OrdinalIgnoreCase))
-                    return pool[i];
+            {
+                if (string.Equals(pool[i].Key, name, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(pool[i].Value, name, StringComparison.OrdinalIgnoreCase))
+                    return pool[i].Key;
+            }
             return null;
         }
 

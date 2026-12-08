@@ -591,18 +591,22 @@ namespace AI2UCustomAI
             _catalogBusyKey[region] = key;
 
             // The list is half a megabyte (568 voices in northcentralus, more where
-            // the Dragon HD voices are). 10 s was not always enough for that on a
-            // slow line, and a timed-out list looked exactly like a broken browser.
-            UnityWebRequest req = UnityWebRequest.Get(VoicesUrl(region));
-            req.SetRequestHeader("Ocp-Apim-Subscription-Key", key);
-            req.timeout = 25;
-            yield return req.SendWebRequest();
+            // the Dragon HD voices are). Use HttpTransport so custom TLS/timeout
+            // rules apply consistently without main-thread UnityWebRequest stalls.
+            HttpTransport.RequestOptions req = new HttpTransport.RequestOptions
+            {
+                Method = "GET",
+                Url = VoicesUrl(region),
+                Headers = new Dictionary<string, string> { { "Ocp-Apim-Subscription-Key", key } },
+                TimeoutMs = Math.Max(25000, HttpTransport.ConfiguredTimeoutMs(25000, 60000))
+            };
+            HttpTransport.Response resp = null;
+            IEnumerator call = HttpTransport.SendCoroutine(req, delegate (HttpTransport.Response res) { resp = res; });
+            while (call.MoveNext()) yield return call.Current;
 
-            long code = req.responseCode;
-            string body = null;
-            try { body = req.downloadHandler != null ? req.downloadHandler.text : null; } catch (Exception) { }
-            bool ok = req.result == UnityWebRequest.Result.Success && code == 200 && !string.IsNullOrEmpty(body);
-            req.Dispose();
+            long code = resp != null ? resp.StatusCode : 0;
+            string body = resp != null ? resp.Text : null;
+            bool ok = resp != null && resp.Ok && code == 200 && !string.IsNullOrEmpty(body);
 
             string owner;
             if (_catalogBusyKey.TryGetValue(region, out owner) && owner == key)

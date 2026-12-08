@@ -81,19 +81,17 @@ namespace AI2UCustomAI
         static bool _hesitationThisTurn;
         static bool _explicitThisTurn;
         static int _lastLevel = -1;
+        static int _lastEpoch = -1;
 
-        // Level load clears it, for the same reason trust and probes reset: a
-        // request raised in one place has nothing to do with a yes typed in
-        // another, and carrying it across would be the worst version of this
-        // bug rather than a convenience.
         static void CheckLevelReset()
         {
             int lv;
             try { lv = GameManager.CurrentLevel; }
             catch (Exception) { return; }
 
-            if (lv == _lastLevel) return;
+            if (lv == _lastLevel && Plugin.SessionEpoch == _lastEpoch) return;
             _lastLevel = lv;
+            _lastEpoch = Plugin.SessionEpoch;
             _turn = 0;
             _raisedAt = -1;
             _affirmThisTurn = false;
@@ -160,7 +158,7 @@ namespace AI2UCustomAI
                 Plugin.Log.LogInfo("Consent: the player said something hesitant or negative, so the "
                     + "standing request was withdrawn. It has to be asked for again from scratch.");
             }
-            else if (_explicitThisTurn && _raisedAt < 0)
+            else if (!_hesitationThisTurn && _explicitThisTurn && _raisedAt < 0)
             {
                 // The only way this starts. Not her noticing anything - the player
                 // said it themselves, in terms that cannot be arrived at by being

@@ -68,7 +68,7 @@ namespace AI2UCustomAI
             typeof(Dictionary<string, string>) })]
         static class PostGuard
         {
-            static bool Prefix(Uri uri, string json, Action<string> callback, ref IEnumerator __result)
+            static bool Prefix(Uri uri, string json, Action<string> callback, Action<string, int> errorCallback, ref IEnumerator __result)
             {
                 if (!On()) return true;
 
@@ -79,7 +79,7 @@ namespace AI2UCustomAI
                 // there is no reason to spend a request on it.
                 if (callback == null) return true;
 
-                __result = Run(kind, json, callback);
+                __result = Run(kind, json, callback, errorCallback);
                 return false;
             }
         }
@@ -108,8 +108,17 @@ namespace AI2UCustomAI
                     Chat chat = t.Field("_chat").GetValue<Chat>();
                     if (chat == null || chat.CurrentChat == null) return true;
 
-                    __instance.StartCoroutine(Bridge.Send(__instance, chat.CurrentChat,
-                        errorCallback, base64Image, Note(message)));
+                    Bridge.BeginAsync();
+                    try
+                    {
+                        __instance.StartCoroutine(Bridge.Send(__instance, chat.CurrentChat,
+                            errorCallback, base64Image, Note(message)));
+                    }
+                    catch
+                    {
+                        Bridge.EndAsync();
+                        throw;
+                    }
                     return false;
                 }
                 catch (Exception e)
@@ -257,20 +266,14 @@ namespace AI2UCustomAI
             return root.ToString();
         }
 
-        static IEnumerator Run(Kind kind, string json, Action<string> callback)
+        static IEnumerator Run(Kind kind, string json, Action<string> callback, Action<string, int> errorCallback)
         {
             string transcript = Transcript(json, kind == Kind.Summary ? 12000 : 6000);
             if (transcript == null)
             {
-                // Deliberately silent past the log. Vanilla's own connection-error
-                // path returns without invoking either callback, so doing the same
-                // leaves the game in a state it already knows how to be in: the
-                // save keeps its previous memory, the ending screen takes its
-                // timeout branch. Handing back an empty body instead would crash
-                // the ending screen outright, because JSON.Parse returns null for a
-                // body with no tokens and the reader dereferences it unchecked.
                 Plugin.Log.LogWarning("Nothing readable in the game's " + kind
-                    + " request; leaving it unanswered.");
+                    + " request; reporting error to unblock screen.");
+                if (errorCallback != null) errorCallback("Empty " + kind + " transcript", 400);
                 yield break;
             }
 
@@ -286,13 +289,13 @@ namespace AI2UCustomAI
             messages.Add(usr);
 
             string reply = null;
-            yield return Bridge.Ask(messages, kind == Kind.Summary ? 500 : 120,
+            yield return Bridge.Ask(messages, kind == Kind.Summary ? 1024 : 512,
                 false, r => reply = r);
 
             if (reply == null)
             {
-                Plugin.Log.LogWarning("The " + kind + " request failed; leaving it "
-                    + "unanswered rather than saving a broken one.");
+                Plugin.Log.LogWarning("The " + kind + " request failed; reporting error cleanly.");
+                if (errorCallback != null) errorCallback("Custom endpoint failed to generate " + kind, 500);
                 yield break;
             }
 
@@ -300,6 +303,7 @@ namespace AI2UCustomAI
             if (reply.Length == 0)
             {
                 Plugin.Log.LogWarning("Empty " + kind + " reply; discarded.");
+                if (errorCallback != null) errorCallback("Empty " + kind + " reply", 500);
                 yield break;
             }
 
@@ -312,12 +316,9 @@ namespace AI2UCustomAI
                 yield break;
             }
 
-            // MemorizeProcessor JSON-escapes the raw body and then saves it only
-            // when the result is under 500 characters, silently dropping anything
-            // longer. Escaping only grows a string, so the cap is enforced here
-            // against the escaped length rather than the plain one - trimming a
-            // sentence is better than the memory vanishing with no message.
-            string memory = Fit(reply, 460);
+            // MemorizeProcessor appends endingDescription and formats indented JSON
+            // requiring < 500 chars total, so keep our topic note well under 360.
+            string memory = Fit(reply, 360);
             Plugin.Log.LogInfo("Last-topic memory written by our own endpoint: " + memory);
             callback(memory);
         }

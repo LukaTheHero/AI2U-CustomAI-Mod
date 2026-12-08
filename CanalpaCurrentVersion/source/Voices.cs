@@ -84,6 +84,12 @@ namespace AI2UCustomAI
                     "Voice for " + Labels[i] + ". Leave empty to use the general VoiceId from the "
                     + "GrokTTS section. Only the voice is per-character - the base URL, API key and "
                     + "model are shared, so this costs nothing extra and needs no second account.");
+                _pitch[Names[i]] = config.Bind("Voice.PerCharacter", Names[i] + "Pitch", "",
+                    "Voice pitch adjustment for " + Labels[i] + " in Local / Custom Cloud TTS, in "
+                    + "percent (-50 to 50). Empty = default pitch.");
+                _speed[Names[i]] = config.Bind("Voice.PerCharacter", Names[i] + "Speed", "",
+                    "Speaking speed adjustment for " + Labels[i] + " in Custom Cloud TTS, in percent "
+                    + "(-50 to 100). Empty = use the global Speed setting.");
             }
 
             for (int i = 0; i < Names.Length; i++)
@@ -166,6 +172,13 @@ namespace AI2UCustomAI
             return name != null && _az.TryGetValue(name, out e) ? e : null;
         }
 
+        // Per-character pitch and speed for Local Overtone (pitch) and Custom Cloud TTS
+        // (pitch + speed). Stored separately from [Voice.PerCharacterAzure].
+        static readonly Dictionary<string, ConfigEntry<string>> _pitch =
+            new Dictionary<string, ConfigEntry<string>>();
+        static readonly Dictionary<string, ConfigEntry<string>> _speed =
+            new Dictionary<string, ConfigEntry<string>>();
+
         // Per-character pitch and speed for Azure (5.7), asked for by a player
         // who tunes every voice in his own app. Empty means "the default", which
         // is not a number: her original voice keeps the game's own tuning, and a
@@ -176,6 +189,53 @@ namespace AI2UCustomAI
             new Dictionary<string, ConfigEntry<string>>();
 
         internal const int PitchMin = -50, PitchMax = 50, SpeedMin = -50, SpeedMax = 100;
+
+        public static ConfigEntry<string> PitchEntry(string name)
+        {
+            ConfigEntry<string> e;
+            return name != null && _pitch.TryGetValue(name, out e) ? e : null;
+        }
+
+        public static ConfigEntry<string> SpeedEntry(string name)
+        {
+            ConfigEntry<string> e;
+            return name != null && _speed.TryGetValue(name, out e) ? e : null;
+        }
+
+        public static int? PitchFor(string who)
+        {
+            return ReadPct(PitchEntry(who), PitchMin, PitchMax);
+        }
+
+        public static int? SpeedFor(string who)
+        {
+            return ReadPct(SpeedEntry(who), SpeedMin, SpeedMax);
+        }
+
+        internal static float PitchMultiplier(int? pct)
+        {
+            if (!pct.HasValue || pct.Value == 0) return 1f;
+            return UnityEngine.Mathf.Clamp(1f + pct.Value / 100f, 0.5f, 1.5f);
+        }
+
+        internal static float EffectiveSpeed(string forceName = null)
+        {
+            float baseSpeed = Plugin.CfgGrokSpeed != null ? Plugin.CfgGrokSpeed.Value : 1f;
+            string who = !string.IsNullOrEmpty(forceName) ? forceName : CurrentSpeakerName();
+            int? pct = SpeedFor(who);
+            if (!pct.HasValue || pct.Value == 0) return baseSpeed;
+            return UnityEngine.Mathf.Clamp(baseSpeed * (1f + pct.Value / 100f), 0.25f, 4.0f);
+        }
+
+        internal static bool IsSecondary(string name)
+        {
+            return name == "DarkSiren" || name == "MagicCircle" || name == "Ghost";
+        }
+
+        internal static string CurrentSpeakerName()
+        {
+            return BaseNameForId(Identity.CharacterId());
+        }
 
         public static ConfigEntry<string> AzurePitchEntry(string name)
         {
@@ -264,13 +324,14 @@ namespace AI2UCustomAI
         static string BaseName(string enumName)
         {
             if (string.IsNullOrEmpty(enumName)) return enumName;
+            // FinalDoorEddieRedLine (9915) is Evie (IRLGirl) on the red phone line, not Eddie.
+            if (string.Equals(enumName, "FinalDoorEddieRedLine", StringComparison.Ordinal)) return "IRLGirl";
 
             const string p = "FinalDoor";
             if (enumName.StartsWith(p, StringComparison.Ordinal))
             {
                 string rest = enumName.Substring(p.Length);
 
-                // FinalDoorEddieRedLine is still Eddie.
                 for (int i = 0; i < Names.Length; i++)
                     if (rest.StartsWith(Names[i], StringComparison.Ordinal)) return Names[i];
                 return rest;
@@ -292,25 +353,30 @@ namespace AI2UCustomAI
         // The voice for whoever is speaking right now, or the general one.
         public static string Current()
         {
-            return Resolve(Identity.CharacterId());
+            return Resolve(Identity.CharacterId(), null);
         }
 
-        // Resolves the voice for a specific character ID, falling back to general voice.
-        public static string Resolve(int? id)
+        // Resolves the voice for a specific character ID or explicit character name,
+        // falling back to general VoiceId.
+        public static string Resolve(int? id, string forceName = null)
         {
             string general = Plugin.CfgGrokVoiceId == null ? "" : Plugin.CfgGrokVoiceId.Value;
 
             try
             {
-                if (!id.HasValue) return general;
+                string who = forceName;
+                if (string.IsNullOrEmpty(who))
+                {
+                    if (!id.HasValue) return general;
 
-                Type t = HarmonyLib.AccessTools.TypeByName("Character");
-                if (t == null || !t.IsEnum) return general;
+                    Type t = HarmonyLib.AccessTools.TypeByName("Character");
+                    if (t == null || !t.IsEnum) return general;
 
-                string enumName = Enum.GetName(t, id.Value);
-                if (string.IsNullOrEmpty(enumName)) return general;
+                    string enumName = Enum.GetName(t, id.Value);
+                    if (string.IsNullOrEmpty(enumName)) return general;
 
-                string who = BaseName(enumName);
+                    who = BaseName(enumName);
+                }
 
                 ConfigEntry<string> e = Entry(who);
                 if (e == null) return general;

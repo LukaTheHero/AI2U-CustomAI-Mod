@@ -1,5 +1,7 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -22,8 +24,11 @@ namespace AI2UCustomAI
         {
             get
             {
-                return Plugin.CfgGrokEnabled.Value
-                    && !string.IsNullOrEmpty(Plugin.CfgGrokApiKey.Value);
+                if (Plugin.CfgGrokEnabled == null || !Plugin.CfgGrokEnabled.Value) return false;
+                string url = Plugin.CfgGrokBaseUrl != null ? Plugin.CfgGrokBaseUrl.Value : "";
+                if (string.IsNullOrEmpty(url)) return false;
+                string key = Plugin.CfgGrokApiKey != null ? Plugin.CfgGrokApiKey.Value : "";
+                return !string.IsNullOrEmpty(key) || HttpTransport.IsPrivateOrLanUrl(url);
             }
         }
 
@@ -99,7 +104,7 @@ namespace AI2UCustomAI
             return "https://api.x.ai/v1";
         }
 
-        static string BuildUrl()
+        static string BuildUrl(string forceName = null)
         {
             string url = Plugin.CfgGrokBaseUrl.Value;
             if (string.IsNullOrEmpty(url)) url = DefaultBase();
@@ -107,13 +112,15 @@ namespace AI2UCustomAI
 
             if (Shape == ShapeEleven)
             {
+                string voiceId = !string.IsNullOrEmpty(forceName) ? Voices.Resolve(null, forceName) : Voices.Current();
+                string v = Uri.EscapeDataString((voiceId ?? "").Trim());
                 // ElevenLabs carries the voice in the path, so a base that
                 // already includes it must not get a second copy appended.
                 if (url.IndexOf("/text-to-speech/", StringComparison.OrdinalIgnoreCase) < 0)
                 {
                     if (!url.EndsWith("/text-to-speech", StringComparison.OrdinalIgnoreCase))
                         url += "/text-to-speech";
-                    url += "/" + Voices.Current().Trim();
+                    url += "/" + v;
                 }
                 return url + "?output_format=mp3_44100_128";
             }
@@ -123,14 +130,17 @@ namespace AI2UCustomAI
             return url + tail;
         }
 
-        // ElevenLabs authenticates with its own header rather than a Bearer token.
-        static void ApplyAuth(UnityWebRequest req)
+        static Dictionary<string, string> BuildAuthHeaders()
         {
-            string key = Plugin.CfgGrokApiKey.Value;
-            if (string.IsNullOrEmpty(key)) return;
-
-            if (Shape == ShapeEleven) req.SetRequestHeader("xi-api-key", key);
-            else req.SetRequestHeader("Authorization", "Bearer " + key);
+            var headers = new Dictionary<string, string>();
+            headers["Content-Type"] = "application/json";
+            string key = Plugin.CfgGrokApiKey != null ? Plugin.CfgGrokApiKey.Value : "";
+            if (!string.IsNullOrEmpty(key))
+            {
+                if (Shape == ShapeEleven) headers["xi-api-key"] = key;
+                else headers["Authorization"] = "Bearer " + key;
+            }
+            return headers;
         }
 
         // ElevenLabs names its models eleven_*; an OpenAI-style default like
@@ -146,14 +156,21 @@ namespace AI2UCustomAI
             return m;
         }
 
-        static string BuildBody(string text)
+        static string BuildBody(string text, string voiceId, string forceName)
         {
             JObject root = new JObject();
+            float speed = Voices.EffectiveSpeed(forceName);
 
             if (Shape == ShapeEleven)
             {
                 root["text"] = text;
                 root["model_id"] = ElevenModel();
+                if (Math.Abs(speed - 1f) > 0.001f)
+                {
+                    JObject vs = new JObject();
+                    vs["speed"] = Mathf.Clamp(speed, 0.7f, 1.2f);
+                    root["voice_settings"] = vs;
+                }
                 return root.ToString(Newtonsoft.Json.Formatting.None);
             }
 
@@ -161,10 +178,10 @@ namespace AI2UCustomAI
             {
                 root["model"] = Plugin.CfgTtsModel.Value;
                 root["input"] = text;
-                root["voice"] = Voices.Current();
+                root["voice"] = voiceId;
                 root["response_format"] = "mp3";
-                if (Math.Abs(Plugin.CfgGrokSpeed.Value - 1f) > 0.001f)
-                    root["speed"] = Plugin.CfgGrokSpeed.Value;
+                if (Math.Abs(speed - 1f) > 0.001f)
+                    root["speed"] = Mathf.Clamp(speed, 0.25f, 4.0f);
             }
             else
             {
@@ -173,12 +190,12 @@ namespace AI2UCustomAI
                 fmt["sample_rate"] = Plugin.CfgGrokSampleRate.Value;
 
                 root["text"] = text;
-                root["voice_id"] = Voices.Current();
+                root["voice_id"] = voiceId;
                 root["language"] = Plugin.CfgGrokLanguage.Value;
                 root["output_format"] = fmt;
                 root["text_normalization"] = Plugin.CfgGrokNormalize.Value;
-                if (Math.Abs(Plugin.CfgGrokSpeed.Value - 1f) > 0.001f)
-                    root["speed"] = Plugin.CfgGrokSpeed.Value;
+                if (Math.Abs(speed - 1f) > 0.001f)
+                    root["speed"] = Mathf.Clamp(speed, 0.25f, 4.0f);
             }
 
             return root.ToString(Newtonsoft.Json.Formatting.None);
@@ -258,50 +275,57 @@ namespace AI2UCustomAI
 
         // Calls back with the finished clip, or null if anything went wrong so
         // the caller can fall back to the on-device voice.
-        public static IEnumerator Synthesize(string text, Action<AudioClip> done)
+        public static IEnumerator Synthesize(string text, Action<AudioClip> done, string forceName = null)
         {
             if (string.IsNullOrEmpty(text)) { done(null); yield break; }
 
             LastStatus = 0;
             LastError = null;
 
-            string url = BuildUrl();
-            byte[] body = Encoding.UTF8.GetBytes(BuildBody(text));
+            string voiceUsed = !string.IsNullOrEmpty(forceName) ? Voices.Resolve(null, forceName) : Voices.Current();
+            string url = BuildUrl(forceName);
+            byte[] body = Encoding.UTF8.GetBytes(BuildBody(text, voiceUsed, forceName));
 
-            UnityWebRequest req = new UnityWebRequest(url, "POST");
-            req.uploadHandler = new UploadHandlerRaw(body);
-            req.downloadHandler = new DownloadHandlerBuffer();
-            req.SetRequestHeader("Content-Type", "application/json");
-            ApplyAuth(req);
+            var req = new HttpTransport.RequestOptions
+            {
+                Method = "POST",
+                Url = url,
+                BodyBytes = body,
+                ContentType = "application/json",
+                Headers = BuildAuthHeaders(),
+                WantBytes = true,
+                TimeoutMs = HttpTransport.ConfiguredTimeoutMs(15000, 60000)
+            };
 
             float t0 = Time.realtimeSinceStartup;
-            yield return req.SendWebRequest();
+            HttpTransport.Response resp = null;
+            IEnumerator call = HttpTransport.SendCoroutine(req, delegate (HttpTransport.Response r) { resp = r; });
+            while (call.MoveNext()) yield return call.Current;
 
-            if (req.result != UnityWebRequest.Result.Success)
+            if (resp == null || !resp.Ok)
             {
-                string detail = "";
-                try { detail = req.downloadHandler.text; } catch { }
-                if (detail != null && detail.Length > 400) detail = detail.Substring(0, 400) + "...";
-                LastStatus = req.responseCode;
+                long status = resp != null ? resp.StatusCode : 0;
+                string detail = resp != null ? (!string.IsNullOrEmpty(resp.Text) ? resp.Text : (resp.Error ?? "")) : "no response";
+                if (detail.Length > 400) detail = detail.Substring(0, 400) + "...";
+                LastStatus = status;
                 LastError = detail;
 
                 // A 402 here is a plan limit, not a misconfiguration. Say so, or
                 // it reads as "the mod is broken".
-                if (req.responseCode == 402 && Shape == ShapeEleven)
+                if (status == 402 && Shape == ShapeEleven)
                     Plugin.Log.LogWarning("ElevenLabs refused this voice on billing grounds. Voice "
                         + "Library voices need a paid plan; built-in ones such as Sarah "
                         + "(EXAVITQu4vr4xnSDxMaL) or Lily (pFZP5JQG7iQjIQuC4Bku) work on the free tier.");
 
                 Plugin.Log.LogError("TTS request failed [" + Shape + "] " + url
-                    + " (" + req.responseCode + "): "
-                    + req.error + (string.IsNullOrEmpty(detail) ? "" : " | " + detail));
-                req.Dispose();
+                    + " (" + status + "): "
+                    + (resp != null && !string.IsNullOrEmpty(resp.Error) ? resp.Error : "error")
+                    + (string.IsNullOrEmpty(detail) ? "" : " | " + detail));
                 done(null);
                 yield break;
             }
 
-            byte[] audio = req.downloadHandler.data;
-            req.Dispose();
+            byte[] audio = resp.Bytes;
 
             if (audio == null || audio.Length == 0)
             {
@@ -363,57 +387,150 @@ namespace AI2UCustomAI
             if (Plugin.CfgLogPayloads.Value)
                 Plugin.Log.LogInfo(string.Format(
                     "Grok TTS: voice={0} chars={1} {2:F0}KB {3:F1}s audio in {4:F1}s",
-                    Plugin.CfgGrokVoiceId.Value, text.Length, audio.Length / 1024f,
+                    voiceUsed, text.Length, audio.Length / 1024f,
                     clip.length, elapsed));
 
             done(clip);
         }
     }
 
-    // Unity can only build an AudioClip from compressed audio via a file URL,
-    // so the MP3 lands in a temp file that is reused and overwritten per line.
+    // Decodes WAV in memory (PCM16 / float32) or stages unique GUID temp files
+    // for MP3 / OGG Vorbis decoding via UnityWebRequestMultimedia.
     public static class Mp3Decoder
     {
-        static string _path;
-
-        static string TempPath()
+        static bool LooksLikeWav(byte[] data)
         {
-            if (_path == null)
-                _path = System.IO.Path.Combine(Application.temporaryCachePath, "ai2u_grok_tts.mp3");
-            return _path;
+            return data != null && data.Length >= 44
+                && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+                && data[8] == 'W' && data[9] == 'A' && data[10] == 'V' && data[11] == 'E';
         }
 
-        public static IEnumerator ToClip(byte[] mp3, Action<AudioClip> done)
+        static bool LooksLikeOgg(byte[] data)
         {
-            string file = TempPath();
+            return data != null && data.Length >= 4
+                && data[0] == 'O' && data[1] == 'g' && data[2] == 'g' && data[3] == 'S';
+        }
+
+        static AudioClip TryDecodeWav(byte[] wav)
+        {
             try
             {
-                System.IO.File.WriteAllBytes(file, mp3);
+                int pos = 12;
+                int audioFormat = 0, channels = 0, sampleRate = 0, bitsPerSample = 0;
+                int dataOffset = -1, dataSize = 0;
+
+                while (pos + 8 <= wav.Length)
+                {
+                    string chunkId = Encoding.ASCII.GetString(wav, pos, 4);
+                    int chunkSize = BitConverter.ToInt32(wav, pos + 4);
+                    if (chunkSize < 0) break;
+                    int bodyStart = pos + 8;
+
+                    if (chunkId == "fmt " && chunkSize >= 16 && bodyStart + 16 <= wav.Length)
+                    {
+                        audioFormat = BitConverter.ToUInt16(wav, bodyStart);
+                        channels = BitConverter.ToUInt16(wav, bodyStart + 2);
+                        sampleRate = BitConverter.ToInt32(wav, bodyStart + 4);
+                        bitsPerSample = BitConverter.ToUInt16(wav, bodyStart + 14);
+                    }
+                    else if (chunkId == "data" && bodyStart <= wav.Length)
+                    {
+                        dataOffset = bodyStart;
+                        dataSize = Math.Min(chunkSize, wav.Length - bodyStart);
+                    }
+
+                    int advance = 8 + chunkSize + (chunkSize & 1);
+                    if (advance <= 0 || pos + advance > wav.Length) break;
+                    pos += advance;
+                }
+
+                if (dataOffset < 0 || dataSize <= 0 || channels <= 0 || sampleRate <= 0)
+                    return null;
+
+                int bytesPerSample = bitsPerSample / 8;
+                if (bytesPerSample <= 0) return null;
+                int totalSamples = dataSize / bytesPerSample;
+                int frameCount = totalSamples / channels;
+                if (frameCount <= 0) return null;
+
+                float[] samples = new float[frameCount * channels];
+                if (audioFormat == 1 && bitsPerSample == 16)
+                {
+                    for (int i = 0; i < samples.Length; i++)
+                        samples[i] = BitConverter.ToInt16(wav, dataOffset + i * 2) / 32768f;
+                }
+                else if (audioFormat == 3 && bitsPerSample == 32)
+                {
+                    for (int i = 0; i < samples.Length; i++)
+                        samples[i] = BitConverter.ToSingle(wav, dataOffset + i * 4);
+                }
+                else if (audioFormat == 1 && bitsPerSample == 8)
+                {
+                    for (int i = 0; i < samples.Length; i++)
+                        samples[i] = (wav[dataOffset + i] - 128) / 128f;
+                }
+                else return null;
+
+                AudioClip clip = AudioClip.Create("tts_wav", frameCount, channels, sampleRate, false);
+                clip.SetData(samples, 0);
+                return clip;
             }
             catch (Exception e)
             {
-                Plugin.Log.LogError("Grok TTS: could not stage audio at " + file + ": " + e.Message);
-                done(null);
-                yield break;
+                Plugin.Log.LogWarning("TTS: WAV decode failed: " + e.Message);
+                return null;
             }
+        }
 
-            string uri = "file:///" + file.Replace('\\', '/');
-            UnityWebRequest req = UnityWebRequestMultimedia.GetAudioClip(uri, AudioType.MPEG);
-            yield return req.SendWebRequest();
+        public static IEnumerator ToClip(byte[] audioBytes, Action<AudioClip> done)
+        {
+            if (audioBytes == null || audioBytes.Length == 0) { done(null); yield break; }
 
-            if (req.result != UnityWebRequest.Result.Success)
+            if (LooksLikeWav(audioBytes))
             {
-                Plugin.Log.LogError("Grok TTS: decode failed: " + req.error);
-                req.Dispose();
+                AudioClip wavClip = TryDecodeWav(audioBytes);
+                if (wavClip != null) { done(wavClip); yield break; }
+            }
+
+            bool isOgg = LooksLikeOgg(audioBytes);
+            string ext = isOgg ? ".ogg" : ".mp3";
+            AudioType audioType = isOgg ? AudioType.OGGVORBIS : AudioType.MPEG;
+            string file = Path.Combine(Application.temporaryCachePath, "ai2u_tts_" + Guid.NewGuid().ToString("N") + ext);
+
+            try
+            {
+                File.WriteAllBytes(file, audioBytes);
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogError("TTS: could not stage audio at " + file + ": " + e.Message);
                 done(null);
                 yield break;
             }
 
+            string uri = new Uri(file).AbsoluteUri;
             AudioClip clip = null;
-            try { clip = DownloadHandlerAudioClip.GetContent(req); }
-            catch (Exception e) { Plugin.Log.LogError("Grok TTS: clip build failed: " + e.Message); }
-            req.Dispose();
+            try
+            {
+                using (UnityWebRequest req = UnityWebRequestMultimedia.GetAudioClip(uri, audioType))
+                {
+                    yield return req.SendWebRequest();
 
+                    if (req.result != UnityWebRequest.Result.Success)
+                    {
+                        Plugin.Log.LogError("TTS: decode failed (" + ext + "): " + req.error);
+                    }
+                    else
+                    {
+                        try { clip = DownloadHandlerAudioClip.GetContent(req); }
+                        catch (Exception e) { Plugin.Log.LogError("TTS: clip build failed: " + e.Message); }
+                    }
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(file)) File.Delete(file); } catch (Exception) { }
+            }
             done(clip);
         }
     }

@@ -455,49 +455,38 @@ namespace AI2UCustomAI
             ReportVoice(report, "Testing...", Color.white);
             SaveVoiceFields();
 
-            bool gameVoice = Plugin.CfgGameVoice != null && Plugin.CfgGameVoice.Value;
+            string mode = Plugin.CfgVoiceChoice != null ? Plugin.CfgVoiceChoice.Value : "local";
+            bool wantCustom = (string.Equals(mode, "cloud", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(mode, "custom", StringComparison.OrdinalIgnoreCase))
+                && (Plugin.CfgGrokEnabled == null || Plugin.CfgGrokEnabled.Value);
+            bool azure = string.Equals(mode, "azure", StringComparison.OrdinalIgnoreCase);
 
-            if (!gameVoice && string.IsNullOrEmpty(Plugin.CfgGrokApiKey.Value))
+            if (wantCustom && !GrokTts.Configured)
             {
                 ReportVoice(report, "No key", Color.red);
                 if (_vTest != null) _vTest.interactable = true;
                 yield break;
             }
 
-            // Azure is tested through its own path so the outcome can be read. The
-            // generic path hands back a clip even when Azure failed - the offline
-            // voice, substituted - and this test then said "Works!" over a robotic
-            // voice, which is how three players concluded Azure itself sounds robotic.
-            bool azure = gameVoice && Plugin.CfgVoiceChoice != null
-                && string.Equals(Plugin.CfgVoiceChoice.Value, "azure", StringComparison.OrdinalIgnoreCase);
-
             AudioClip clip = null;
-            // Its own outcome: a reply spoken while this test runs must not be able
-            // to write "Works!" into it.
+            float clipPitch = 1.0f;
             AzureOutcome outcome = new AzureOutcome();
-            IEnumerator call = azure
-                ? GameTts.SynthesizeAzureCloud("Hey. This is how I will sound.",
-                    delegate(AudioClip c) { clip = c; }, null, true, outcome)
-                : gameVoice
-                ? GameTts.Synthesize("Hey. This is how I will sound.",
-                    delegate(AudioClip c) { clip = c; })
-                : GrokTts.Synthesize("Hey. This is how I will sound.",
-                    delegate(AudioClip c) { clip = c; });
-            while (call.MoveNext()) yield return call.Current;
 
             if (azure)
             {
+                IEnumerator call = GameTts.SynthesizeAzureCloud("Hey. This is how I will sound.",
+                    delegate (AudioClip c) { clip = c; }, null, true, outcome);
+                try { while (call.MoveNext()) yield return call.Current; }
+                finally { var d = call as IDisposable; if (d != null) d.Dispose(); }
+
                 if (clip != null)
                 {
-                    AudioSource asrc = UnityEngine.Object.FindObjectOfType<AudioSource>();
-                    if (asrc != null) asrc.PlayOneShot(clip);
+                    float pitch = outcome.Ok ? 1.0f : GameTts.GetVoiceSpec(Identity.CharacterId()).Pitch;
+                    HotkeyWatcher.PlayPreviewClip(clip, pitch);
                 }
 
                 if (outcome.Ok)
                 {
-                    // This test speaks as whoever is talking now - in a menu, nobody,
-                    // so the default voice. A player who had just set a girl's own
-                    // voice heard the default and took it that hers did nothing.
                     ReportVoice(report, "Works! Azure spoke it (" + outcome.Voice + ", " + outcome.Region + ")"
                         + (outcome.Note != null ? ". " + outcome.Note : "")
                         + ". To hear a character's own voice, use the play button next to her on the Voice tab (F9).",
@@ -516,19 +505,23 @@ namespace AI2UCustomAI
                 yield break;
             }
 
+            IEnumerator callAny = wantCustom
+                ? ModTts.SynthesizeWithPitch("Hey. This is how I will sound.", delegate (AudioClip c, float p) { clip = c; clipPitch = p; })
+                : ModTts.SynthesizeWithPitch("Hey. This is how I will sound.", delegate (AudioClip c, float p) { clip = c; clipPitch = p; });
+            try { while (callAny.MoveNext()) yield return callAny.Current; }
+            finally { var d = callAny as IDisposable; if (d != null) d.Dispose(); }
+
             if (clip == null)
             {
-                ReportVoice(report, gameVoice ? GameTts.FailureLabel() : GrokTts.FailureLabel(),
-                    Color.red);
+                ReportVoice(report, wantCustom ? GrokTts.FailureLabel() : GameTts.FailureLabel(), Color.red);
                 Plugin.Log.LogWarning("Voice test failed - see the lines above for the endpoint's reply.");
             }
             else
             {
-                AudioSource src = UnityEngine.Object.FindObjectOfType<AudioSource>();
-                if (src != null) src.PlayOneShot(clip);
-                ReportVoice(report, gameVoice ? "Works! (game voice)" : "Works!", Color.green);
+                HotkeyWatcher.PlayPreviewClip(clip, clipPitch);
+                ReportVoice(report, wantCustom ? "Works!" : "Works! (game voice)", Color.green);
                 Plugin.Log.LogInfo("Voice test succeeded (" + clip.length.ToString("0.0") + "s, "
-                    + (gameVoice ? "game voices" : "cloud provider") + ").");
+                    + (wantCustom ? "cloud provider" : "game voices") + ").");
             }
 
             if (_vTest != null) _vTest.interactable = true;
@@ -660,10 +653,12 @@ namespace AI2UCustomAI
             string lastLabel = "Failed";
             string lastDetail = "";
             bool success = false;
+            bool stoppedEarly = false;
 
-            for (int i = 0; i < candidates.Count && !success; i++)
+            for (int i = 0; i < candidates.Count && !success && !stoppedEarly; i++)
             {
                 string url = candidates[i];
+                bool testingGoogle = Google.IsGoogle(Plugin.CfgBaseUrl.Value);
 
                 JArray msgs = new JArray();
                 JObject m = new JObject();
@@ -671,64 +666,88 @@ namespace AI2UCustomAI
                 m["content"] = "Reply with the single word: OK";
                 msgs.Add(m);
 
-                JObject root = new JObject();
-                root["model"] = Plugin.CfgModel.Value;
-                root["messages"] = msgs;
-                root["max_tokens"] = 2000;
-                Plugin.ApplyOpenRouterParams(root);
-
-                // The Test button has to speak whatever the endpoint speaks, or
-                // it reports a failure the game will never actually hit.
-                bool testingGoogle = Google.Active;
-                string testBody = root.ToString(Newtonsoft.Json.Formatting.None);
-                if (testingGoogle) testBody = Google.Body(testBody, false);
-
-                UnityWebRequest req = new UnityWebRequest(url, "POST");
-                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(testBody));
-                req.downloadHandler = new DownloadHandlerBuffer();
-                if (testingGoogle)
+                for (int pass = 0; pass < 2 && !success; pass++)
                 {
-                    Google.SetHeaders(req, Plugin.CfgApiKey.Value);
-                }
-                else
-                {
-                    req.SetRequestHeader("Content-Type", "application/json");
-                    if (!string.IsNullOrEmpty(Plugin.CfgApiKey.Value))
-                        req.SetRequestHeader("Authorization", "Bearer " + Plugin.CfgApiKey.Value);
-                }
-                req.timeout = 30;
+                    JObject root = new JObject();
+                    root["model"] = Plugin.CfgModel.Value;
+                    root["messages"] = msgs;
+                    if (Bridge.NeedsMaxCompletionTokens(Plugin.CfgBaseUrl.Value, Plugin.CfgModel.Value))
+                    {
+                        root["max_completion_tokens"] = 2000;
+                    }
+                    else
+                    {
+                        root["max_tokens"] = 2000;
+                    }
+                    Plugin.ApplyOpenRouterParams(root);
 
-                yield return req.SendWebRequest();
+                    string testBody = root.ToString(Newtonsoft.Json.Formatting.None);
+                    if (testingGoogle) testBody = Google.Body(testBody, false);
 
-                long code = req.responseCode;
-                bool ok = req.result == UnityWebRequest.Result.Success;
-                string raw = "";
-                try { raw = req.downloadHandler.text; } catch { }
-                req.Dispose();
+                    Dictionary<string, string> headers = testingGoogle
+                        ? Google.HeadersDict(Plugin.CfgApiKey.Value)
+                        : Bridge.BuildAuthHeaders();
 
-                if (ok)
-                {
+                    HttpTransport.Response resp = null;
+                    IEnumerator net = HttpTransport.SendCoroutine(new HttpTransport.RequestOptions
+                    {
+                        Method = "POST",
+                        Url = url,
+                        BodyBytes = Encoding.UTF8.GetBytes(testBody),
+                        ContentType = "application/json",
+                        Headers = headers,
+                        TimeoutMs = 30000
+                    }, delegate(HttpTransport.Response r) { resp = r; });
+                    while (net.MoveNext()) yield return net.Current;
+
+                    int code = resp != null ? resp.StatusCode : 0;
+                    bool ok = resp != null && resp.Ok;
+                    string raw = resp != null ? (resp.Text ?? "") : "";
+
+                    if (!ok)
+                    {
+                        if (testingGoogle && pass == 0 && Google.NoteHttpError(raw, Plugin.CfgModel.Value))
+                            continue;
+
+                        string gMsg = testingGoogle ? Google.ExtractErrorMessage(raw) : "";
+                        lastLabel = Describe(code);
+                        if (!string.IsNullOrEmpty(gMsg)) lastLabel = "Error: " + Trim(gMsg, 60);
+                        else if (raw.IndexOf("message", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            try
+                            {
+                                JObject eo = JObject.Parse(raw);
+                                if (eo["error"] != null && eo["error"]["message"] != null)
+                                    lastDetail = eo["error"]["message"].ToString();
+                            }
+                            catch { }
+                        }
+                        if (string.IsNullOrEmpty(lastDetail))
+                            lastDetail = (code + " " + Trim(raw.Length > 0 ? raw : (resp != null ? resp.Error : ""), 300)).Trim();
+
+                        // Auth, billing, rate limit, or bad model means the URL already reached
+                        // the right server - do not probe backup paths and overwrite with 404 Bad URL!
+                        if (code != 404 && code != 405 && code != 0)
+                            stoppedEarly = true;
+                        break;
+                    }
+
                     if (testingGoogle) raw = Google.Normalize(raw, Plugin.CfgModel.Value);
 
                     string err = null;
                     try
                     {
                         JObject o = JObject.Parse(raw);
-                        if (o["error"] != null) err = o["error"].ToString();
-                        else if (o["choices"] == null) err = "unexpected reply shape";
+                        if (o["error"] != null && o["error"].Type != JTokenType.Null)
+                            err = o["error"].ToString();
+                        else if (o["choices"] == null)
+                            err = "unexpected reply shape";
                     }
                     catch (Exception e) { err = e.Message; }
 
                     if (err == null)
                     {
                         success = true;
-
-                        // Remember the form that actually worked - except on
-                        // Google, whose URL ends in ":generateContent" and
-                        // carries the model name. Writing that back would
-                        // replace the user's base URL with a full per-model
-                        // endpoint, which then breaks the moment they switch
-                        // model.
                         if (testingGoogle) break;
 
                         string keep = url;
@@ -746,14 +765,11 @@ namespace AI2UCustomAI
 
                     lastLabel = "Bad model?";
                     lastDetail = err;
-                }
-                else
-                {
-                    lastLabel = Describe(code);
-                    lastDetail = code + " " + Trim(raw, 300);
+                    stoppedEarly = true;
+                    break;
                 }
 
-                Plugin.Log.LogInfo("Test tried " + url + " -> " + lastLabel
+                Plugin.Log.LogInfo("Test tried " + url + " -> " + (success ? "OK" : lastLabel)
                     + (string.IsNullOrEmpty(lastDetail) ? "" : " | " + Trim(lastDetail, 300)));
             }
 
@@ -877,6 +893,21 @@ namespace AI2UCustomAI
         {
             TMP_Dropdown ddTts = Traverse.Create(page).Field("dd_tts").GetValue<TMP_Dropdown>();
             if (ddTts == null) return;
+
+            Transform existing = page.transform != null ? page.transform.Find(Name) : null;
+            if (existing == null)
+            {
+                foreach (Transform t in page.GetComponentsInChildren<Transform>(true))
+                {
+                    if (t != null && t.name == Name) { existing = t; break; }
+                }
+            }
+            if (existing != null)
+            {
+                _dd = existing.GetComponent<TMP_Dropdown>();
+                Sync();
+                return;
+            }
 
             float dy = 0f;
             RectTransform r = ddTts.GetComponent<RectTransform>();
